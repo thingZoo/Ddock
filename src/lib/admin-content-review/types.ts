@@ -205,10 +205,30 @@ export interface SourceData {
   title?: string;
   source_url?: string;
   channel_name?: string;
+  channel_id?: string;
   published_at?: string;
   duration_seconds?: number;
+  description_raw?: string;
+  creator_chapters?: CreatorChapter[];
+  thumbnails?: Record<string, SourceThumbnail>;
   source_language?: string;
   [key: string]: unknown;
+}
+
+export interface CreatorChapter {
+  timestamp_text?: string;
+  start_seconds: number;
+  end_seconds?: number | null;
+  label: string;
+  source_type?: string;
+  value_source?: string;
+  verification_status?: string;
+}
+
+export interface SourceThumbnail {
+  url?: string;
+  width?: number;
+  height?: number;
 }
 
 export interface CurationGeneration {

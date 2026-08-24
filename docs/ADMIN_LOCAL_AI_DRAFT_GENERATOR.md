@@ -88,8 +88,24 @@ blocking review items, zero-STEP PARTs, and unsupported evidence.
    checkpoints without relying on global INFO or PASS 1 warning/checkpoint
    classification. It also accounts for every PART anchor by STEP assignment or
    explicit exclusion.
-5. Action phases and review-queue items are derived from the draft for Admin
+5. VIDEO DETAIL makes at most one independent local-Qwen call after PART/STEP
+   completion. It uses collector metadata, creator chapters, transcript evidence,
+   and final PART/STEP structure to produce recommendation, grounded tools, and a
+   small grounded tag set. Failure leaves these optional fields empty and adds an
+   Admin warning without discarding the draft.
+6. Action phases and review-queue items are derived from the draft for Admin
    review. Optional video-detail fields never block PART/STEP output.
+
+An accepted Review Draft can run only this final stage without repeating PASS 1,
+PASS 2, or PASS 3:
+
+```sh
+python ddock_admin_skill_generator.py \
+  --preprocessed /absolute/path/to/preprocessed.json \
+  --source /absolute/path/to/collector.json \
+  --video-detail-review /absolute/path/to/review.json \
+  --output /absolute/path/to/enriched-review.json
+```
 
 The generation rubric is centralized in
 `internal-tools/youtube-content-pipeline/prompts/ddock_admin_skill_v0_1.md`.

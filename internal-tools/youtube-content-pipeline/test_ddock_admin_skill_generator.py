@@ -15,8 +15,10 @@ from ddock_admin_skill_generator import (
     build_pass_2_action_map,
     build_pass_2_payload,
     _exact_prompt,
+    _recommendation_haeyo,
     _strict_json,
     extract_first_balanced_json_object,
+    enrich_review_video_detail,
     generate_admin_skill_review,
     materialize_anchor_context,
     materialize_part_contexts,
@@ -27,9 +29,11 @@ from ddock_admin_skill_generator import (
     prepare_transcript,
     replay_pass_2_candidates,
     resume_admin_skill_review,
+    source_data_from_preprocessed,
     validate_preprocessed_input,
 )
 from ddock_content_validator import validate_ddock_content_review, validate_review_for_publish
+from v0316_extension import preserve_source_metadata
 
 
 FIXTURE_ROOT = Path(__file__).resolve().parent / "tests" / "fixtures" / "ddock_admin_skill_g0"
@@ -124,6 +128,33 @@ def model_responses() -> list[dict]:
             "excluded_anchor_ids": [],
         },
     ]
+
+
+def video_detail_response() -> dict:
+    return {
+        "recommendation": {
+            "eyebrow": "추천해요",
+            "title": "MCP 설정 메뉴를 열어요",
+            "body": "설정 메뉴를 열고 MCP 파일을 추가해요.",
+            "claims": [
+                {
+                    "text": "설정 메뉴를 열고 MCP 파일을 추가해요.",
+                    "source_utterance_ids": ["ROW-001"],
+                }
+            ],
+        },
+        "tools": [
+            {
+                "name": "MCP",
+                "canonical_name": "MCP",
+                "url": None,
+                "description": "MCP는 선택한 레이어의 정보를 읽어 오는 도구입니다.",
+                "source_utterance_ids": ["ROW-002"],
+            }
+        ],
+        "tags": ["MCP", "스타일 가이드"],
+        "warnings": [],
+    }
 
 
 def workflow_response(
@@ -1889,6 +1920,133 @@ class AdminSkillGeneratorTests(unittest.TestCase):
         )
         with self.assertRaises(AdminSkillResponseError):
             generate_admin_skill_review(preprocessing_fixture(), generator=generator)
+
+    def test_collector_metadata_survives_preprocessing(self) -> None:
+        collection = json.loads(
+            (FIXTURE_ROOT / "source_collection_metadata.json").read_text(encoding="utf-8")
+        )
+        output = preserve_source_metadata(
+            {"schema_version": "script_preprocessing_v0.3.16"}, collection
+        )
+        self.assertEqual(output["source_metadata"], collection["metadata"])
+        self.assertEqual(output["creator_chapters"], collection["creator_chapters"])
+        self.assertEqual(output["source_url"], collection["source_url"])
+        self.assertEqual(
+            output["source_metadata"]["description_raw"],
+            collection["metadata"]["description_raw"],
+        )
+
+    def test_recommendation_copy_uses_concise_haeyo_endings(self) -> None:
+        recommendation = {
+            "title": "작업을 빠르게 시작합니다",
+            "body": "코드를 만들 수 있습니다.",
+            "claims": [{"text": "결과를 확인할 수 있습니다."}],
+        }
+        _recommendation_haeyo(recommendation)
+        self.assertEqual(recommendation["title"], "작업을 빠르게 시작해요")
+        self.assertEqual(recommendation["body"], "코드를 만들 수 있어요.")
+        self.assertEqual(recommendation["claims"][0]["text"], "결과를 확인할 수 있어요.")
+
+    def test_preprocessed_metadata_rehydrates_collector_shape(self) -> None:
+        collection = json.loads(
+            (FIXTURE_ROOT / "source_collection_metadata.json").read_text(encoding="utf-8")
+        )
+        result = preserve_source_metadata(preprocessing_fixture(), collection)
+        effective = source_data_from_preprocessed(result)
+        self.assertEqual(effective["metadata"]["title"], collection["metadata"]["title"])
+        self.assertEqual(effective["creator_chapters"], collection["creator_chapters"])
+
+    def test_video_detail_enrichment_is_grounded_and_preserves_parts(self) -> None:
+        collection = json.loads(
+            (FIXTURE_ROOT / "source_collection_metadata.json").read_text(encoding="utf-8")
+        )
+        result = preserve_source_metadata(preprocessing_fixture(), collection)
+        review = generate_admin_skill_review(
+            preprocessing_fixture(), generator=ScriptedGenerator(model_responses())
+        )
+        before_parts = json.dumps(review["draft_parts"], ensure_ascii=False, sort_keys=True)
+        generator = ScriptedGenerator([video_detail_response()])
+        enriched = enrich_review_video_detail(
+            review, result, generator=generator
+        )
+        self.assertEqual(generator.calls, 1)
+        self.assertEqual(enriched["curation_generation"]["video_detail_calls"], 1)
+        self.assertEqual(enriched["source"]["title"], collection["metadata"]["title"])
+        self.assertEqual(
+            enriched["source"]["description_raw"],
+            collection["metadata"]["description_raw"],
+        )
+        self.assertEqual(
+            enriched["source"]["creator_chapters"], collection["creator_chapters"]
+        )
+        self.assertNotEqual(enriched["source"]["creator_chapters"], enriched["script_chapters"])
+        self.assertIsNotNone(enriched["video_detail"]["recommendation"])
+        self.assertEqual(enriched["video_detail"]["tools"][0]["canonical_name"], "MCP")
+        self.assertEqual(enriched["video_detail"]["tools"][0]["evidence"][0]["utterance_id"], "ROW-002")
+        self.assertEqual(enriched["video_detail"]["tags"], ["MCP", "스타일 가이드"])
+        self.assertEqual(
+            json.dumps(enriched["draft_parts"], ensure_ascii=False, sort_keys=True),
+            before_parts,
+        )
+        self.assertEqual(validate_ddock_content_review(enriched)["errors"], [])
+
+    def test_preprocessing_metadata_survives_full_review_generation(self) -> None:
+        collection = json.loads(
+            (FIXTURE_ROOT / "source_collection_metadata.json").read_text(encoding="utf-8")
+        )
+        result = preserve_source_metadata(preprocessing_fixture(), collection)
+        generator = ScriptedGenerator([*model_responses(), video_detail_response()])
+        review = generate_admin_skill_review(result, generator=generator)
+        self.assertEqual(generator.calls, 4)
+        self.assertEqual(review["curation_generation"]["video_detail_calls"], 1)
+        self.assertEqual(review["source"]["title"], collection["metadata"]["title"])
+        self.assertEqual(
+            review["source"]["creator_chapters"], collection["creator_chapters"]
+        )
+        self.assertEqual(review["video_detail"]["tools"][0]["canonical_name"], "MCP")
+
+    def test_video_detail_failure_is_fail_soft(self) -> None:
+        class FailingVideoDetailGenerator:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def __call__(self, *_args: object) -> str:
+                self.calls += 1
+                raise RuntimeError("synthetic video detail failure")
+
+        collection = json.loads(
+            (FIXTURE_ROOT / "source_collection_metadata.json").read_text(encoding="utf-8")
+        )
+        result = preserve_source_metadata(preprocessing_fixture(), collection)
+        review = generate_admin_skill_review(
+            preprocessing_fixture(), generator=ScriptedGenerator(model_responses())
+        )
+        before_parts = json.dumps(review["draft_parts"], ensure_ascii=False, sort_keys=True)
+        generator = FailingVideoDetailGenerator()
+        enriched = enrich_review_video_detail(review, result, generator=generator)
+        self.assertEqual(generator.calls, 1)
+        self.assertIsNone(enriched["video_detail"]["recommendation"])
+        self.assertEqual(enriched["video_detail"]["tools"], [])
+        self.assertEqual(enriched["video_detail"]["tags"], [])
+        self.assertEqual(
+            json.dumps(enriched["draft_parts"], ensure_ascii=False, sort_keys=True),
+            before_parts,
+        )
+        self.assertTrue(
+            any(
+                item["severity"] == "warning"
+                and "생성에 실패" in item["message"]
+                for item in enriched["review_queue"]
+            )
+        )
+        self.assertEqual(enriched["curation_generation"]["video_detail_calls"], 1)
+
+    def test_old_preprocessing_without_metadata_still_skips_video_detail(self) -> None:
+        generator = ScriptedGenerator(model_responses())
+        review = generate_admin_skill_review(preprocessing_fixture(), generator=generator)
+        self.assertEqual(generator.calls, 3)
+        self.assertEqual(review["curation_generation"]["video_detail_calls"], 0)
+        self.assertIsNone(review["video_detail"]["recommendation"])
 
     def test_dev_admin_script_exists(self) -> None:
         package = json.loads((Path(__file__).resolve().parents[2] / "package.json").read_text())

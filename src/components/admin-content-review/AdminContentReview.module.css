@@ -147,6 +147,12 @@
 .definitionGrid div, .metricGrid div { padding: 12px; background: white; }
 .definitionGrid dt { color: var(--muted); font-size: 9px; text-transform: uppercase; }
 .definitionGrid dd { margin: 4px 0 0; font-size: 12px; font-weight: 700; }
+.sourceMetadataGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px 18px; margin: 0; }
+.sourceMetadataGrid div { min-width: 0; }
+.sourceMetadataGrid dt { color: var(--muted); font-size: 10px; font-weight: 700; }
+.sourceMetadataGrid dd { margin: 5px 0 0; font-size: 12px; font-weight: 650; line-height: 1.5; }
+.sourceMetadataGrid a { color: #c2410c; overflow-wrap: anywhere; }
+.sourceUrlRow { grid-column: 1 / -1; }
 .metricGrid { grid-template-columns: repeat(3, 1fr); }
 .metricGrid div { display: flex; flex-direction: column; gap: 4px; }
 .metricGrid strong { font-size: 21px; }

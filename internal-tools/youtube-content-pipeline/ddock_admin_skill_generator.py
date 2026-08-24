@@ -31,9 +31,11 @@ from ddock_content_curation import (
     audit_posthoc_chapter_copies,
     build_script_contract,
     build_source_contract,
+    build_video_detail_prompts,
     extract_source_backed_tool_candidates,
     format_timestamp,
     hash_preprocessed_result,
+    parse_video_detail_response,
 )
 from ddock_content_validator import validate_ddock_content_review
 from screenshot_output import atomic_write_json
@@ -49,6 +51,9 @@ CLASSIFICATION_LABELS = frozenset(ANCHOR_ARRAY_LABELS.values())
 ACTION_MARKER = re.compile(
     r"클릭|선택|입력|복사|붙여|설치|연결|실행|요청|열기|열어|"
     r"가져오|불러오|확인|만들|변경|등록|켜기|켜|검색|추출|추가|저장|구성"
+)
+VIDEO_DETAIL_TAG_TOKEN = re.compile(
+    r"[A-Za-z][A-Za-z0-9.+#/_-]*|[가-힣]{2,}|\d+(?:\.\d+)?"
 )
 PROMPT_CUE = re.compile(
     r"프롬프트|prompt|명령어|command|라고\s*요청|요청을|요청해|입력해|입력하",
@@ -253,6 +258,169 @@ def prepare_transcript(result: dict[str, Any]) -> dict[str, Any]:
         "practice_signal_score": round(score, 6),
         "preliminary_mode": preliminary_mode,
     }
+
+
+def source_data_from_preprocessed(
+    result: dict[str, Any],
+    source_data: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Rehydrate the collector-shaped source without mutating either input."""
+    effective = copy.deepcopy(source_data) if isinstance(source_data, dict) else {}
+    preserved = result.get("source_metadata")
+    current = effective.get("metadata")
+    if not isinstance(current, dict) and isinstance(preserved, dict):
+        effective["metadata"] = copy.deepcopy(preserved)
+    elif isinstance(current, dict) and isinstance(preserved, dict):
+        for key, value in preserved.items():
+            current.setdefault(key, copy.deepcopy(value))
+    if "creator_chapters" not in effective and isinstance(
+        result.get("creator_chapters"), list
+    ):
+        effective["creator_chapters"] = copy.deepcopy(result["creator_chapters"])
+    if not effective.get("source_url") and result.get("source_url"):
+        effective["source_url"] = result["source_url"]
+    return effective
+
+
+def _video_detail_grounding_available(
+    source: dict[str, Any], source_data: dict[str, Any]
+) -> bool:
+    metadata = source_data.get("metadata")
+    metadata = metadata if isinstance(metadata, dict) else {}
+    return bool(
+        str(source.get("title") or metadata.get("title") or "").strip()
+        or str(
+            source.get("description_raw") or metadata.get("description_raw") or ""
+        ).strip()
+        or source.get("creator_chapters")
+    )
+
+
+def _ground_video_detail_tags(
+    tags: list[str],
+    source: dict[str, Any],
+    script: list[dict[str, Any]],
+    parts: list[dict[str, Any]],
+) -> tuple[list[str], list[str]]:
+    chapter_text = " ".join(
+        str(item.get("label") or "")
+        for item in source.get("creator_chapters") or []
+        if isinstance(item, dict)
+    )
+    corpus = "\n".join(
+        [
+            str(source.get("title") or ""),
+            str(source.get("description_raw") or ""),
+            chapter_text,
+            *(str(row.get("text") or "") for row in script),
+            *(
+                f"{part.get('title') or ''} {part.get('action_objective') or ''}"
+                for part in parts
+            ),
+        ]
+    ).casefold()
+    grounded: list[str] = []
+    warnings: list[str] = []
+    for index, raw_tag in enumerate(tags[:6]):
+        tag = str(raw_tag or "").strip()
+        tokens = [value.casefold() for value in VIDEO_DETAIL_TAG_TOKEN.findall(tag)]
+        if tag and tokens and all(token in corpus for token in tokens):
+            if tag.casefold() not in {value.casefold() for value in grounded}:
+                grounded.append(tag)
+        else:
+            warnings.append(f"video_detail.tags[{index}]:unsupported_tag_removed")
+    return grounded, warnings
+
+
+def _recommendation_haeyo(recommendation: dict[str, Any] | None) -> None:
+    if recommendation is None:
+        return
+
+    def normalize(value: Any) -> str:
+        text = str(value or "").strip()
+        replacements = (
+            (r"수 있습니다(?=\s*[.!?]?(?:\s|$))", "수 있어요"),
+            (r"있습니다(?=\s*[.!?]?(?:\s|$))", "있어요"),
+            (r"됩니다(?=\s*[.!?]?(?:\s|$))", "돼요"),
+            (r"합니다(?=\s*[.!?]?(?:\s|$))", "해요"),
+            (r"입니다(?=\s*[.!?]?(?:\s|$))", "이에요"),
+        )
+        for pattern, replacement in replacements:
+            text = re.sub(pattern, replacement, text)
+        return text
+
+    recommendation["title"] = normalize(recommendation.get("title"))
+    recommendation["body"] = normalize(recommendation.get("body"))
+    for claim in recommendation.get("claims") or []:
+        if isinstance(claim, dict):
+            claim["text"] = normalize(claim.get("text"))
+
+
+def _next_review_id(queue: list[dict[str, Any]]) -> str:
+    used = {str(item.get("review_id") or "") for item in queue}
+    index = 1
+    while f"REV-{index:03d}" in used:
+        index += 1
+    return f"REV-{index:03d}"
+
+
+def _append_source_warning(queue: list[dict[str, Any]], message: str) -> None:
+    if any(str(item.get("message") or "") == message for item in queue):
+        return
+    queue.append(
+        {
+            "review_id": _next_review_id(queue),
+            "type": "source_claim_needs_verification",
+            "severity": "warning",
+            "part_id": None,
+            "phase_id": None,
+            "step_id": None,
+            "utterance_ids": [],
+            "message": message,
+        }
+    )
+
+
+def _video_detail_stage(
+    *,
+    generator: Generator,
+    recorder: RawDumpRecorder,
+    model: str,
+    source: dict[str, Any],
+    source_data: dict[str, Any],
+    script: list[dict[str, Any]],
+    parts: list[dict[str, Any]],
+) -> tuple[
+    dict[str, Any] | None,
+    list[dict[str, Any]],
+    list[str],
+    list[str],
+    float,
+]:
+    system_prompt, user_payload = build_video_detail_prompts(
+        source, script, parts, source_data
+    )
+    payload = json.loads(user_payload)
+    payload["pass"] = "VIDEO_DETAIL_GENERATION"
+    raw, runtime, _ = _invoke(
+        generator,
+        recorder,
+        model_name=model,
+        stage="video_detail",
+        system_prompt=system_prompt,
+        payload=payload,
+        max_tokens=3072,
+    )
+    recommendation, tools, tags, warnings = parse_video_detail_response(
+        json.dumps(raw, ensure_ascii=False), script, source_data
+    )
+    recommendation, tags = _canonicalize_generated_names(
+        parts, recommendation, tools, tags, [], script
+    )
+    _recommendation_haeyo(recommendation)
+    tags, tag_warnings = _ground_video_detail_tags(tags, source, script, parts)
+    warnings.extend(tag_warnings)
+    return recommendation, tools, tags, warnings, runtime
 
 
 def _strict_json(raw: Any, context: str) -> dict[str, Any]:
@@ -2256,6 +2424,7 @@ class ResumeReplayGenerator:
         self.pass_1_replay_calls = 0
         self.pass_2_replay_calls = 0
         self.pass_3_model_calls = 0
+        self.video_detail_model_calls = 0
 
     def __call__(self, model: str, system: str, user: str, max_tokens: int) -> str:
         payload = json.loads(user)
@@ -2274,6 +2443,9 @@ class ResumeReplayGenerator:
             "PASS_3_TARGETED_REPAIR",
         }:
             self.pass_3_model_calls += 1
+            return self.live_generator(model, system, user, max_tokens)
+        if pass_name == "VIDEO_DETAIL_GENERATION":
+            self.video_detail_model_calls += 1
             return self.live_generator(model, system, user, max_tokens)
         raise AdminSkillInputError(f"resume:unexpected_model_pass:{pass_name or 'missing'}")
 
@@ -2312,7 +2484,8 @@ def generate_admin_skill_review(
     chapters = prepared["script_chapters"]
     script = prepared["script"]
     rows = _row_map(script)
-    source = build_source_contract(result, source_data)
+    effective_source_data = source_data_from_preprocessed(result, source_data)
+    source = build_source_contract(result, effective_source_data)
 
     if generator is None:
         loader = getattr(core, "_load_local_llm_v032", None)
@@ -2708,6 +2881,41 @@ def generate_admin_skill_review(
     )
     script_status = _script_review_status(result)
     queue = _review_queue(parts, unassigned_phases, checkpoints, warnings, script_status)
+    recommendation: dict[str, Any] | None = None
+    tools: list[dict[str, Any]] = []
+    tags: list[str] = []
+    video_detail_calls = 0
+    video_detail_seconds = 0.0
+    if _video_detail_grounding_available(source, effective_source_data):
+        emit("writing_video_detail")
+        video_detail_calls = 1
+        try:
+            (
+                recommendation,
+                tools,
+                tags,
+                video_detail_warnings,
+                video_detail_seconds,
+            ) = _video_detail_stage(
+                generator=resolved_generator,
+                recorder=recorder,
+                model=model,
+                source=source,
+                source_data=effective_source_data,
+                script=script,
+                parts=parts,
+            )
+            warnings.extend(f"video_detail:{value}" for value in video_detail_warnings)
+        except Exception as exc:
+            warnings.append(
+                f"video_detail_generation_failed:{type(exc).__name__}:{str(exc)[:300]}"
+            )
+            _append_source_warning(
+                queue,
+                "영상 추천 문구·도구·태그 생성에 실패했어요. 원본을 확인해 주세요.",
+            )
+    if effective_source_data.get("metadata") and not source.get("title"):
+        _append_source_warning(queue, "원본 영상 제목을 확인할 수 없어요.")
     review_reasons = list(
         dict.fromkeys(
             [f"{item['type']}:{item['review_id']}" for item in queue]
@@ -2719,6 +2927,7 @@ def generate_admin_skill_review(
         + timing["part_composition_repair_seconds"]
         + timing["step_generation_seconds"]
         + timing["step_generation_repair_seconds"]
+        + video_detail_seconds
     )
     total_runtime = time.perf_counter() - started
     classification_counts = {
@@ -2734,6 +2943,7 @@ def generate_admin_skill_review(
             "PASS_1_ACTION_ANCHOR_DETECTION",
             "PASS_2_PART_COMPOSITION",
             "PASS_3_PER_PART_STEP_GENERATION",
+            "VIDEO_DETAIL_GENERATION",
         ],
         "part_planning_calls": 2 + composition_repair_count,
         "action_phase_discovery_calls": 0,
@@ -2741,8 +2951,14 @@ def generate_admin_skill_review(
         "step_generation_calls": len(plans) + step_repair_count,
         "step_generation_initial_calls": len(plans),
         "step_generation_retry_calls": step_repair_count,
-        "video_detail_calls": 0,
-        "total_model_calls": 2 + composition_repair_count + len(plans) + step_repair_count,
+        "video_detail_calls": video_detail_calls,
+        "total_model_calls": (
+            2
+            + composition_repair_count
+            + len(plans)
+            + step_repair_count
+            + video_detail_calls
+        ),
         "model_generation_seconds": model_seconds,
         "total_runtime_seconds": total_runtime,
         "created_at": _utc_now(),
@@ -2777,8 +2993,8 @@ def generate_admin_skill_review(
         ],
         "posthoc_chapter_copy_audit": audit_posthoc_chapter_copies(parts, chapters, result),
         "recommendation_accounting": {
-            "claim_count": 0,
-            "prose_sentence_count": 0,
+            "claim_count": len((recommendation or {}).get("claims") or []),
+            "prose_sentence_count": len((recommendation or {}).get("claims") or []),
             "unaccounted_prose_claims": [],
         },
         "script_review_status": script_status,
@@ -2834,6 +3050,7 @@ def generate_admin_skill_review(
             "checkpoint_count": len(checkpoints),
             "checkpoints": checkpoints,
             "timing": timing,
+            "video_detail_seconds": video_detail_seconds,
             "unused_action_utterance_ids": unused_ids,
             "external_llm_api_calls": 0,
             "web_requests": 0,
@@ -2844,9 +3061,9 @@ def generate_admin_skill_review(
         "schema_version": REVIEW_SCHEMA_VERSION,
         "source": source,
         "video_detail": {
-            "recommendation": None,
-            "tools": [],
-            "tags": [],
+            "recommendation": recommendation,
+            "tools": tools,
+            "tags": tags,
             "part_preview": _part_preview(parts),
         },
         "script_chapters": chapters,
@@ -2866,6 +3083,136 @@ def generate_admin_skill_review(
         raise RuntimeError("preprocessed_result_mutated_during_admin_skill_generation")
     emit("complete", part_count=len(parts), step_count=sum(len(part["steps"]) for part in parts))
     return review
+
+
+def enrich_review_video_detail(
+    review: dict[str, Any],
+    result: dict[str, Any],
+    source_data: dict[str, Any] | None = None,
+    *,
+    core: Any | None = None,
+    generator: Generator | None = None,
+    model_name: str | None = None,
+    progress: ProgressCallback | None = None,
+) -> dict[str, Any]:
+    """Run exactly the independent video-detail stage on an existing Review Draft."""
+    result = validate_preprocessed_input(result)
+    before = hash_preprocessed_result(result)
+    existing_report = validate_ddock_content_review(review)
+    if existing_report["errors"]:
+        raise AdminSkillInputError(
+            "video_detail_review_invalid:" + ";".join(existing_report["errors"])
+        )
+    updated = copy.deepcopy(review)
+    effective_source_data = source_data_from_preprocessed(result, source_data)
+    source = build_source_contract(result, effective_source_data)
+    updated["source"] = {**updated.get("source", {}), **source}
+    script = updated.get("script") or []
+    parts = updated.get("draft_parts") or []
+    if not _video_detail_grounding_available(updated["source"], effective_source_data):
+        _append_source_warning(
+            updated["review_queue"], "영상 정보 생성에 사용할 원본 metadata가 없어요."
+        )
+        generation = updated["curation_generation"]
+        generation["review_reasons"] = list(
+            dict.fromkeys(
+                f"{item['type']}:{item['review_id']}"
+                for item in updated["review_queue"]
+            )
+        )
+        generation["needs_review_count"] = len(generation["review_reasons"])
+        return updated
+
+    model = str(model_name or DEFAULT_MODEL)
+    model_load_seconds = 0.0
+    if generator is None:
+        loader = getattr(core, "_load_local_llm_v032", None)
+        if not callable(loader):
+            raise AdminSkillInputError("existing local Qwen loader is unavailable")
+        load_started = time.perf_counter()
+        loader(model)
+        model_load_seconds = time.perf_counter() - load_started
+    resolved_generator, generation_mode = _resolved_generator(core, generator)
+    recorder = RawDumpRecorder.from_environment()
+    if progress:
+        progress("writing_video_detail", {})
+    runtime = 0.0
+    try:
+        recommendation, tools, tags, stage_warnings, runtime = _video_detail_stage(
+            generator=resolved_generator,
+            recorder=recorder,
+            model=model,
+            source=updated["source"],
+            source_data=effective_source_data,
+            script=script,
+            parts=parts,
+        )
+        updated["video_detail"]["recommendation"] = recommendation
+        updated["video_detail"]["tools"] = tools
+        updated["video_detail"]["tags"] = tags
+        updated["curation_generation"].setdefault("warnings", []).extend(
+            f"video_detail:{value}" for value in stage_warnings
+        )
+    except Exception as exc:
+        updated["video_detail"]["recommendation"] = None
+        updated["video_detail"]["tools"] = []
+        updated["video_detail"]["tags"] = []
+        updated["curation_generation"].setdefault("warnings", []).append(
+            f"video_detail_generation_failed:{type(exc).__name__}:{str(exc)[:300]}"
+        )
+        _append_source_warning(
+            updated["review_queue"],
+            "영상 추천 문구·도구·태그 생성에 실패했어요. 원본을 확인해 주세요.",
+        )
+
+    generation = updated["curation_generation"]
+    generation["model"] = model
+    generation["video_detail_calls"] = int(generation.get("video_detail_calls") or 0) + 1
+    generation["total_model_calls"] = int(generation.get("total_model_calls") or 0) + 1
+    generation["model_generation_seconds"] = float(
+        generation.get("model_generation_seconds") or 0.0
+    ) + runtime
+    generation["total_runtime_seconds"] = float(
+        generation.get("total_runtime_seconds") or 0.0
+    ) + model_load_seconds + runtime
+    generation["deterministic_generation"] = generation_mode
+    generation["recommendation_accounting"] = {
+        "claim_count": len(
+            (updated["video_detail"].get("recommendation") or {}).get("claims") or []
+        ),
+        "prose_sentence_count": len(
+            (updated["video_detail"].get("recommendation") or {}).get("claims") or []
+        ),
+        "unaccounted_prose_claims": [],
+    }
+    skill = generation.setdefault("admin_skill", {})
+    timing = skill.setdefault("timing", {})
+    timing["video_detail_model_load_seconds"] = model_load_seconds
+    timing["video_detail_seconds"] = runtime
+    skill["external_llm_api_calls"] = 0
+    skill["web_requests"] = 0
+    generation["review_reasons"] = list(
+        dict.fromkeys(
+            f"{item['type']}:{item['review_id']}" for item in updated["review_queue"]
+        )
+    )
+    generation["needs_review_count"] = len(generation["review_reasons"])
+    report = validate_ddock_content_review(updated)
+    if report["errors"]:
+        raise AdminSkillResponseError(
+            "video_detail_review_validation_failed:" + ";".join(report["errors"])
+        )
+    if hash_preprocessed_result(result) != before:
+        raise RuntimeError("preprocessed_result_mutated_during_video_detail_generation")
+    if progress:
+        progress(
+            "complete",
+            {
+                "part_count": len(parts),
+                "step_count": sum(len(part.get("steps") or []) for part in parts),
+            },
+        )
+    return updated
 
 
 def resume_admin_skill_review(
@@ -2922,8 +3269,12 @@ def resume_admin_skill_review(
     )
     generation["part_planning_calls"] = 0
     generation["part_composition_calls"] = 0
-    generation["total_model_calls"] = replay_generator.pass_3_model_calls
-    generation["model_generation_seconds"] = pass_3_seconds
+    video_detail_calls = replay_generator.video_detail_model_calls
+    video_detail_seconds = float(skill.get("video_detail_seconds") or 0.0)
+    generation["total_model_calls"] = (
+        replay_generator.pass_3_model_calls + video_detail_calls
+    )
+    generation["model_generation_seconds"] = pass_3_seconds + video_detail_seconds
     generation["total_runtime_seconds"] = time.perf_counter() - resume_started
     generation["deterministic_generation"] = generation_mode
     skill["pass_2_targeted_repair_count"] = 0
@@ -2932,6 +3283,7 @@ def resume_admin_skill_review(
         "pass_1_model_calls": 0,
         "pass_2_model_calls": 0,
         "pass_3_model_calls": replay_generator.pass_3_model_calls,
+        "video_detail_model_calls": video_detail_calls,
         "pass_1_raw_replay_count": replay_generator.pass_1_replay_calls,
         "pass_2_raw_replay_count": replay_generator.pass_2_replay_calls,
         "source_actual_pass_2_repair_present": any(
@@ -2980,10 +3332,17 @@ def main() -> int:
         type=Path,
         help="Replay immutable PASS 1/2 raw evidence and invoke only PASS 3",
     )
+    parser.add_argument(
+        "--video-detail-review",
+        type=Path,
+        help="Enrich an existing Review Draft with one video-detail model call",
+    )
     parser.add_argument("--output", type=Path)
     parser.add_argument("--model", default=DEFAULT_MODEL)
     parser.add_argument("--stream", action="store_true")
     args = parser.parse_args()
+    if args.resume_from and args.video_detail_review:
+        parser.error("--resume-from and --video-detail-review cannot be combined")
 
     os.environ.setdefault("HF_HUB_OFFLINE", "1")
     os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
@@ -2999,7 +3358,16 @@ def main() -> int:
     from v0315_1_patch import apply
 
     core = apply()
-    if args.resume_from:
+    if args.video_detail_review:
+        review = enrich_review_video_detail(
+            _load_json(args.video_detail_review),
+            result,
+            source_data,
+            core=core,
+            model_name=args.model,
+            progress=_stream_progress if args.stream else None,
+        )
+    elif args.resume_from:
         review = resume_admin_skill_review(
             result,
             args.resume_from,

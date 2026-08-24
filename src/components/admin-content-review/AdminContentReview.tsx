@@ -13,6 +13,7 @@ import {
   type PreprocessedInput,
 } from "@/lib/admin-content-review/local-ai";
 import { draftFilename, publishedFilename, toPublishedCandidate } from "@/lib/admin-content-review/publish";
+import { sourceDisplayTitle } from "@/lib/admin-content-review/source-metadata";
 import { loadLastReviewDraft, savePublishedPreview, saveReviewDraft } from "@/lib/admin-content-review/storage";
 import type { EditorSelection, EvidenceMode, ReviewDraft, ValidationIssue, ValidationReport } from "@/lib/admin-content-review/types";
 import { validateReviewDraft } from "@/lib/admin-content-review/validation";
@@ -39,6 +40,7 @@ const generationLabels: Record<LocalGenerationStage, string> = {
   repairing_composition: "PART 경계 보정 중",
   writing_steps: "STEP 작성 중",
   repairing_steps: "누락된 STEP 보정 중",
+  writing_video_detail: "영상 정보 작성 중",
   finalizing: "초안 정리 중",
   complete: "생성 완료",
 };
@@ -259,7 +261,7 @@ export function AdminContentReview() {
       <input ref={preprocessingInputRef} hidden type="file" accept="application/json,.json" onChange={(event) => void importPreprocessedFile(event.target.files?.[0])} />
       <header className={styles.topBar}>
         <div className={styles.brandBlock}><strong>D:ock</strong><span>관리자 콘텐츠 검수</span></div>
-        <div className={styles.documentIdentity}><b>{draft.source.title ?? "제목 없는 영상"}</b><span>{draft.source.video_id} · <code>{draft.schema_version}</code></span></div>
+        <div className={styles.documentIdentity}><b>{sourceDisplayTitle(draft.source)}</b><span>{draft.source.video_id} · <code>{draft.schema_version}</code></span></div>
         <div className={styles.headerActions}>
           <span className={styles.saveState} data-state={saveState}><i />{saveState === "saved" ? "저장됨" : saveState === "saving" ? "저장 중…" : "변경사항 있음"}</span>
           <button className={styles.headerButton} onClick={() => preprocessingInputRef.current?.click()}>전처리 JSON 불러오기</button>

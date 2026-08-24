@@ -19,6 +19,7 @@ export type LocalGenerationStage =
   | "repairing_composition"
   | "writing_steps"
   | "repairing_steps"
+  | "writing_video_detail"
   | "finalizing"
   | "complete";
 

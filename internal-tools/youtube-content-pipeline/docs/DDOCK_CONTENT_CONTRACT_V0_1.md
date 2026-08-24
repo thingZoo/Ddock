@@ -37,7 +37,7 @@ script
 curation_generation
 ```
 
-`source`는 확보된 metadata만 보존합니다. 조회수와 좋아요가 없으면 값을 추측하지 않고 field를 생략합니다.
+`source`는 확보된 metadata만 보존합니다. 조회수와 좋아요가 없으면 값을 추측하지 않고 field를 생략합니다. Collector의 `title`, `channel_title`, `channel_id`, `published_at`, `duration_seconds`, `description_raw`, `thumbnails`는 source fact로 전달하며 `creator_chapters`는 D:ock의 `script_chapters`와 별도 field로 유지합니다. 기존 preprocessing/review 파일에 이 optional metadata가 없으면 fallback을 사용합니다.
 
 ## Script Chapters and Script
 

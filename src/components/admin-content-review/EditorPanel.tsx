@@ -17,6 +17,12 @@ import type {
   ReviewDraft,
   RichSegmentType,
 } from "@/lib/admin-content-review/types";
+import {
+  formatSourceDuration,
+  formatSourcePublishedAt,
+  sourceDisplayChannel,
+  sourceDisplayTitle,
+} from "@/lib/admin-content-review/source-metadata";
 import { isReviewItemResolved } from "@/lib/admin-content-review/validation";
 import styles from "./AdminContentReview.module.css";
 
@@ -111,6 +117,27 @@ function VideoDetailEditor({ draft, mutate }: { draft: ReviewDraft; mutate: Draf
         title="영상 정보"
         description="사용자 화면에 표시될 추천 문구, 도구, 태그를 검수합니다."
       />
+      <section className={styles.editorCard} aria-label="원본 영상 정보">
+        <div className={styles.cardHeader}>
+          <div><span className={styles.eyebrow}>원본</span><h3>원본 영상 정보</h3></div>
+        </div>
+        <dl className={styles.sourceMetadataGrid}>
+          <div><dt>영상 제목</dt><dd>{sourceDisplayTitle(draft.source)}</dd></div>
+          <div><dt>채널/제작자</dt><dd>{sourceDisplayChannel(draft.source)}</dd></div>
+          <div><dt>게시일</dt><dd>{formatSourcePublishedAt(draft.source.published_at)}</dd></div>
+          <div><dt>영상 길이</dt><dd>{formatSourceDuration(draft.source.duration_seconds)}</dd></div>
+          <div className={styles.sourceUrlRow}>
+            <dt>원본 URL</dt>
+            <dd>
+              {draft.source.source_url ? (
+                <a href={draft.source.source_url} target="_blank" rel="noreferrer">
+                  {draft.source.source_url}
+                </a>
+              ) : "URL 정보 없음"}
+            </dd>
+          </div>
+        </dl>
+      </section>
       <section className={styles.editorCard}>
         <div className={styles.cardHeader}>
           <div><span className={styles.eyebrow}>추천</span><h3>추천 문구</h3></div>

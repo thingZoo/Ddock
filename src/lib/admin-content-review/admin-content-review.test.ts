@@ -18,6 +18,12 @@ import {
 } from "./operations";
 import { toPublishedCandidate } from "./publish";
 import {
+  formatSourceDuration,
+  formatSourcePublishedAt,
+  sourceDisplayChannel,
+  sourceDisplayTitle,
+} from "./source-metadata";
+import {
   loadLastReviewDraft,
   saveReviewDraft,
   type StorageLike,
@@ -42,6 +48,32 @@ class MemoryStorage implements StorageLike {
 test("valid review JSON import", () => {
   const draft = createReviewFixture();
   assert.equal(parseReviewDraftText(JSON.stringify(draft)).source.video_id, "fixture-video");
+});
+
+test("old review JSON without optional source metadata still imports", () => {
+  const draft = createReviewFixture();
+  draft.source = { video_id: "legacy-video" };
+  const parsed = parseReviewDraftText(JSON.stringify(draft));
+  assert.equal(parsed.source.video_id, "legacy-video");
+  assert.equal(sourceDisplayTitle(parsed.source), "제목 없는 영상");
+});
+
+test("source metadata helpers expose title and graceful fallbacks", () => {
+  const draft = createReviewFixture();
+  draft.source = {
+    video_id: "metadata-video",
+    title: "실제 영상 제목",
+    channel_name: "실제 채널",
+    published_at: "2026-03-03T05:48:29Z",
+    duration_seconds: 2156,
+    source_url: "https://www.youtube.com/watch?v=metadata-video",
+  };
+  assert.equal(sourceDisplayTitle(draft.source), "실제 영상 제목");
+  assert.equal(sourceDisplayChannel(draft.source), "실제 채널");
+  assert.equal(formatSourceDuration(draft.source.duration_seconds), "35분 56초");
+  assert.equal(formatSourcePublishedAt(draft.source.published_at), "2026년 3월 3일");
+  assert.equal(sourceDisplayTitle({ video_id: "missing" }), "제목 없는 영상");
+  assert.equal(sourceDisplayChannel({ video_id: "missing" }), "채널 정보 없음");
 });
 
 test("invalid schema rejection", () => {
