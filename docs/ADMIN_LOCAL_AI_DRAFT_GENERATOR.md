@@ -19,6 +19,51 @@ The Admin-only development URL is
 `http://localhost:3101/admin/content-review`. The existing `npm run dev`
 command and its port behavior are unchanged.
 
+## YouTube URL → Admin Draft
+
+The primary local Admin flow accepts a YouTube URL and connects the existing
+modules without replacing their standalone interfaces:
+
+1. bundled `youtube_acquisition/collector.py`
+2. v0.3.15.1 preprocessing with the v0.3.16 metadata/content-chapter extension
+3. the accepted PASS 0/1/2/3 Admin Skill generator
+4. its independent VIDEO DETAIL stage
+5. the existing `ddock_content_review_v0.1` Admin state/import path
+
+Start the Admin with the existing local MLX Python and YouTube acquisition key:
+
+```sh
+DDOCK_ENABLE_LOCAL_AI=1 \
+DDOCK_LOCAL_PYTHON=/absolute/path/to/the/existing/mlx/python \
+YOUTUBE_DATA_API_KEY=your-youtube-data-api-key \
+npm run dev:admin
+```
+
+At `http://127.0.0.1:3101/admin/content-review`, enter a supported `watch`,
+`youtu.be`, or `live` URL and choose **AI 초안 만들기**. The API starts a
+detached local job and the browser polls its file-backed manifest, avoiding a
+single multi-minute HTTP request. No ETA is invented; the UI displays the
+current stage and elapsed time.
+
+Every attempt creates a new history directory at:
+
+```text
+internal-tools/youtube-content-pipeline/runs/<video_id>/<run_id>/
+├── 01_collection.json
+├── 02_preprocessed.json
+├── 03_generation/
+├── 04_review.json
+├── run.log
+└── run_manifest.json
+```
+
+`run_manifest.json` records stage status, timing, the output path, model-call
+counts, and a safe error key/stage. It never stores API keys. Inspect the
+manifest and `run.log` first after a failure. Successful earlier artifacts are
+kept for debugging and future resume support; this MVP starts a new run by
+default and does not silently reuse an old Review Draft. The preprocessing and
+Review JSON buttons remain available as manual recovery/debug paths.
+
 The Python process reuses the repository's existing MLX Qwen loader and default
 model. It runs with Hugging Face/Transformers offline flags and removes common
 external LLM API keys from the child environment. Vercel execution is rejected.

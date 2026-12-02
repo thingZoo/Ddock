@@ -17,6 +17,12 @@ import { sourceDisplayTitle } from "@/lib/admin-content-review/source-metadata";
 import { loadLastReviewDraft, savePublishedPreview, saveReviewDraft } from "@/lib/admin-content-review/storage";
 import type { EditorSelection, EvidenceMode, ReviewDraft, ValidationIssue, ValidationReport } from "@/lib/admin-content-review/types";
 import { validateReviewDraft } from "@/lib/admin-content-review/validation";
+import {
+  parseYoutubeVideoId,
+  requestYoutubeDraft,
+  youtubeDraftStageLabels,
+  type YoutubeDraftStage,
+} from "@/lib/admin-content-review/youtube-draft";
 import { EditorPanel, type DraftMutator } from "./EditorPanel";
 import { NavigationPanel } from "./NavigationPanel";
 import { PreviewDialog } from "./PreviewDialog";
@@ -50,24 +56,88 @@ function formatElapsed(seconds: number) {
   return `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
+function YoutubeDraftLauncher({
+  value,
+  stage,
+  elapsedSeconds,
+  running,
+  compact = false,
+  onChange,
+  onGenerate,
+}: {
+  value: string;
+  stage: YoutubeDraftStage | null;
+  elapsedSeconds: number;
+  running: boolean;
+  compact?: boolean;
+  onChange: (value: string) => void;
+  onGenerate: () => void;
+}) {
+  return (
+    <section className={compact ? styles.youtubeLauncherCompact : styles.youtubeLauncher} aria-label="YouTube AI 초안">
+      {!compact && (
+        <div>
+          <span className={styles.eyebrow}>YouTube에서 바로 시작</span>
+          <strong>링크 하나로 AI 초안을 만들어요.</strong>
+          <small>수집부터 Review Draft까지 자동으로 진행하고 중간 결과는 로컬 run 폴더에 남겨요.</small>
+        </div>
+      )}
+      <form onSubmit={(event) => { event.preventDefault(); onGenerate(); }}>
+        <label htmlFor={compact ? "youtube-url-compact" : "youtube-url-empty"}>YouTube 링크</label>
+        <input
+          id={compact ? "youtube-url-compact" : "youtube-url-empty"}
+          type="url"
+          inputMode="url"
+          autoComplete="url"
+          placeholder="https://www.youtube.com/watch?v=..."
+          value={value}
+          disabled={running}
+          onChange={(event) => onChange(event.target.value)}
+        />
+        <button className={styles.localAiButton} type="submit" disabled={running || !value.trim()}>
+          {running ? "초안 준비 중" : "AI 초안 만들기"}
+        </button>
+      </form>
+      {stage && (
+        <div className={styles.youtubeProgress} aria-live="polite">
+          <span>{youtubeDraftStageLabels[stage]}</span>
+          <small>{running ? `초안 준비 중 · ${formatElapsed(elapsedSeconds)}` : `${stage === "FAILED" ? "중단" : "완료"} · ${formatElapsed(elapsedSeconds)}`}</small>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function EmptyImport({
   restored,
   preprocessed,
   generationStage,
   elapsedSeconds,
+  youtubeUrl,
+  youtubeStage,
+  youtubeElapsedSeconds,
+  youtubeRunning,
   onRestore,
   onReviewImport,
   onPreprocessedImport,
   onGenerate,
+  onYoutubeUrlChange,
+  onYoutubeGenerate,
 }: {
   restored: ReviewDraft | null;
   preprocessed: PreprocessedInput | null;
   generationStage: LocalGenerationStage;
   elapsedSeconds: number;
+  youtubeUrl: string;
+  youtubeStage: YoutubeDraftStage | null;
+  youtubeElapsedSeconds: number;
+  youtubeRunning: boolean;
   onRestore: () => void;
   onReviewImport: () => void;
   onPreprocessedImport: () => void;
   onGenerate: () => void;
+  onYoutubeUrlChange: (value: string) => void;
+  onYoutubeGenerate: () => void;
 }) {
   const generating = !["idle", "complete"].includes(generationStage);
   return (
@@ -76,7 +146,15 @@ function EmptyImport({
         <span className={styles.brandMark}>D:ock 관리자</span>
         <p className={styles.eyebrow}>콘텐츠 검수</p>
         <h1>AI 초안을 검수하고<br />발행 파일을 만드세요.</h1>
-        <p>전처리 JSON에서 로컬 AI 초안을 만들거나, 기존 <code>ddock_content_review_v0.1</code> 파일을 불러오세요.</p>
+        <p>YouTube 링크를 넣으면 수집부터 로컬 AI 초안 생성까지 한 번에 진행해요.</p>
+        <YoutubeDraftLauncher
+          value={youtubeUrl}
+          stage={youtubeStage}
+          elapsedSeconds={youtubeElapsedSeconds}
+          running={youtubeRunning}
+          onChange={onYoutubeUrlChange}
+          onGenerate={onYoutubeGenerate}
+        />
         {preprocessed && (
           <div className={styles.localAiReady}>
             <span>전처리 JSON 준비됨</span>
@@ -84,6 +162,10 @@ function EmptyImport({
             <small>{preprocessed.normalized_utterances.length}개 발화 · API 비용 없음</small>
           </div>
         )}
+        <div className={styles.debugFallback}>
+          <span>고급/디버그 불러오기</span>
+          <small>기존 JSON 경로도 그대로 사용할 수 있어요.</small>
+        </div>
         <div className={styles.emptyActions}>
           <button className={styles.primaryButton} onClick={onPreprocessedImport}>전처리 JSON 불러오기</button>
           {preprocessed && (
@@ -117,6 +199,11 @@ export function AdminContentReview() {
   const [generationStartedAt, setGenerationStartedAt] = useState<number | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [generationError, setGenerationError] = useState<string | null>(null);
+  const [youtubeUrl, setYoutubeUrl] = useState("");
+  const [youtubeStage, setYoutubeStage] = useState<YoutubeDraftStage | null>(null);
+  const [youtubeStartedAt, setYoutubeStartedAt] = useState<number | null>(null);
+  const [youtubeElapsedSeconds, setYoutubeElapsedSeconds] = useState(0);
+  const [youtubeError, setYoutubeError] = useState<string | null>(null);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -148,6 +235,14 @@ export function AdminContentReview() {
     const timer = window.setInterval(update, 1000);
     return () => window.clearInterval(timer);
   }, [generationStartedAt]);
+
+  useEffect(() => {
+    if (youtubeStartedAt === null) return;
+    const update = () => setYoutubeElapsedSeconds(Math.floor((Date.now() - youtubeStartedAt) / 1000));
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [youtubeStartedAt]);
 
   const replace = (next: ReviewDraft) => {
     setDraft(syncDerivedFields(next));
@@ -210,6 +305,35 @@ export function AdminContentReview() {
       setGenerationStartedAt(null);
     }
   };
+  const generateYoutubeDraft = async () => {
+    if (youtubeStartedAt !== null) return;
+    if (!parseYoutubeVideoId(youtubeUrl)) {
+      setYoutubeError("지원하는 YouTube 링크를 입력해 주세요.");
+      setYoutubeStage("FAILED");
+      return;
+    }
+    if (draft && !window.confirm("현재 초안은 자동 저장되어 있어요. 새 YouTube 작업이 완료되면 화면을 새 초안으로 바꿀까요?")) return;
+    setYoutubeStage("COLLECTING");
+    setYoutubeStartedAt(Date.now());
+    setYoutubeElapsedSeconds(0);
+    setYoutubeError(null);
+    try {
+      const generated = await requestYoutubeDraft(youtubeUrl, (manifest) => {
+        setYoutubeStage(manifest.stage);
+        setYoutubeElapsedSeconds(Math.floor(Number(manifest.elapsed_seconds) || 0));
+      });
+      setDraft(generated);
+      setPreprocessed(null);
+      setSelection({ kind: "video" });
+      setReport(null);
+      setSaveState("dirty");
+    } catch (error) {
+      setYoutubeError(error instanceof Error ? error.message : "YouTube 초안 생성에 실패했어요.");
+      setYoutubeStage("FAILED");
+    } finally {
+      setYoutubeStartedAt(null);
+    }
+  };
   const validate = () => {
     if (!draft) return null;
     const nextReport = validateReviewDraft(draft);
@@ -242,13 +366,20 @@ export function AdminContentReview() {
           preprocessed={preprocessed}
           generationStage={generationStage}
           elapsedSeconds={elapsedSeconds}
+          youtubeUrl={youtubeUrl}
+          youtubeStage={youtubeStage}
+          youtubeElapsedSeconds={youtubeElapsedSeconds}
+          youtubeRunning={youtubeStartedAt !== null}
           onRestore={() => { if (restored) { setDraft(restored); setSaveState("saved"); } }}
           onReviewImport={() => reviewInputRef.current?.click()}
           onPreprocessedImport={() => preprocessingInputRef.current?.click()}
           onGenerate={() => void generateLocalDraft()}
+          onYoutubeUrlChange={setYoutubeUrl}
+          onYoutubeGenerate={() => void generateYoutubeDraft()}
         />
         {importError && <div className={styles.importToast} role="alert"><strong>불러오기 실패</strong><span>{importError}</span><button onClick={() => setImportError(null)}>닫기</button></div>}
         {generationError && <div className={styles.importToast} role="alert"><strong>생성 실패</strong><span>{generationError}</span><button onClick={() => setGenerationError(null)}>닫기</button></div>}
+        {youtubeError && <div className={styles.importToast} role="alert"><strong>생성 실패</strong><span>{youtubeError}</span><button onClick={() => setYoutubeError(null)}>닫기</button></div>}
       </>
     );
   }
@@ -277,6 +408,16 @@ export function AdminContentReview() {
           <button className={styles.publishButton} onClick={publish}>발행 파일 만들기</button>
         </div>
       </header>
+
+      <YoutubeDraftLauncher
+        compact
+        value={youtubeUrl}
+        stage={youtubeStage}
+        elapsedSeconds={youtubeElapsedSeconds}
+        running={youtubeStartedAt !== null}
+        onChange={setYoutubeUrl}
+        onGenerate={() => void generateYoutubeDraft()}
+      />
 
       {(generationStartedAt !== null || generationStage === "complete") && (
         <section className={styles.localAiStatus} aria-live="polite">
@@ -328,6 +469,7 @@ export function AdminContentReview() {
       </div>
       {importError && <div className={styles.importToast} role="alert"><strong>불러오기 실패</strong><span>{importError}</span><button onClick={() => setImportError(null)}>닫기</button></div>}
       {generationError && <div className={styles.importToast} role="alert"><strong>생성 실패</strong><span>{generationError}</span><button onClick={() => setGenerationError(null)}>닫기</button></div>}
+      {youtubeError && <div className={styles.importToast} role="alert"><strong>생성 실패</strong><span>{youtubeError}</span><button onClick={() => setYoutubeError(null)}>닫기</button></div>}
       {showPreview && <PreviewDialog content={preview} onClose={() => setShowPreview(false)} />}
     </div>
   );

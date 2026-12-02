@@ -65,7 +65,7 @@
 .saveState[data-state="saving"] i { background: #f59e0b; }
 .saveState[data-state="dirty"] i { background: #ef4444; }
 
-.workspace { height: calc(100vh - 68px); display: grid; grid-template-columns: 256px minmax(500px, 1fr) 360px; }
+.workspace { height: calc(100vh - 128px); display: grid; grid-template-columns: 256px minmax(500px, 1fr) 360px; }
 .leftPanel, .rightPanel { min-height: 0; background: var(--panel); }
 .leftPanel { border-right: 1px solid var(--line); }
 .rightPanel { display: flex; flex-direction: column; border-left: 1px solid var(--line); }
@@ -205,7 +205,7 @@
 .queueMessage, .phaseCard > span { font-size: 11px; line-height: 1.45; }
 .phaseCard b { font-size: 12px; }
 
-.validationPanel, .validationSuccess { position: absolute; z-index: 6; top: 67px; left: 256px; right: 360px; max-height: 260px; display: grid; grid-template-columns: 220px 1fr 36px; gap: 14px; overflow: auto; padding: 15px; border-bottom: 1px solid #fecaca; background: #fff7f7; box-shadow: 0 8px 24px rgba(24,24,27,.12); }
+.validationPanel, .validationSuccess { position: absolute; z-index: 6; top: 127px; left: 256px; right: 360px; max-height: 260px; display: grid; grid-template-columns: 220px 1fr 36px; gap: 14px; overflow: auto; padding: 15px; border-bottom: 1px solid #fecaca; background: #fff7f7; box-shadow: 0 8px 24px rgba(24,24,27,.12); }
 .validationSuccess { border-bottom-color: #bbf7d0; background: #f0fdf4; }
 .validationSummary { display: flex; flex-direction: column; gap: 5px; }
 .validationSummary .eyebrow { margin: 0; }
@@ -215,7 +215,7 @@
 .validationIssues span { color: #dc2626; font-size: 8px; font-weight: 800; text-transform: uppercase; }
 .validationIssues b { font-size: 9px; }
 .validationIssues small { grid-column: 1 / -1; color: var(--muted); font-size: 9px; }
-.localAiStatus { position: absolute; z-index: 7; top: 76px; left: 50%; display: flex; align-items: center; gap: 12px; min-width: 330px; transform: translateX(-50%); padding: 11px 15px; border: 1px solid #d4d4d8; border-radius: 10px; background: rgba(255,255,255,.98); box-shadow: 0 10px 30px rgba(24,24,27,.13); }
+.localAiStatus { position: absolute; z-index: 7; top: 136px; left: 50%; display: flex; align-items: center; gap: 12px; min-width: 330px; transform: translateX(-50%); padding: 11px 15px; border: 1px solid #d4d4d8; border-radius: 10px; background: rgba(255,255,255,.98); box-shadow: 0 10px 30px rgba(24,24,27,.13); }
 .localAiStatus .eyebrow { margin: 0; color: #f97316; }
 .localAiStatus strong { font-size: 12px; }
 .localAiStatus small { margin-left: auto; color: var(--muted); font-family: ui-monospace, monospace; font-size: 10px; }
@@ -249,6 +249,23 @@
 .emptyImport h1 { margin: 10px 0 14px; font-size: 36px; line-height: 1.17; letter-spacing: -.05em; }
 .emptyImport > p:not(.eyebrow) { color: var(--muted); font-size: 13px; line-height: 1.65; }
 .emptyImport code { padding: 2px 5px; border-radius: 4px; background: var(--soft); font-family: ui-monospace, monospace; font-size: 11px; }
+.youtubeLauncher { display: grid; gap: 16px; margin-top: 22px; padding: 18px; border: 1px solid #fed7aa; border-radius: 12px; background: #fff7ed; }
+.youtubeLauncher > div:first-child { display: grid; gap: 5px; }
+.youtubeLauncher .eyebrow { margin: 0; color: #c2410c; }
+.youtubeLauncher strong { font-size: 15px; }
+.youtubeLauncher small, .debugFallback small, .youtubeProgress small { color: var(--muted); font-size: 10px; }
+.youtubeLauncher form, .youtubeLauncherCompact form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.youtubeLauncher form label, .youtubeLauncherCompact form label { grid-column: 1 / -1; color: #52525b; font-size: 10px; font-weight: 750; }
+.youtubeLauncher input, .youtubeLauncherCompact input { min-width: 0; height: 38px; border: 1px solid #d4d4d8; border-radius: 8px; background: white; color: var(--ink); font: inherit; font-size: 12px; padding: 0 11px; }
+.youtubeProgress { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 11px; border-top: 1px solid #fed7aa; }
+.youtubeProgress span { font-size: 11px; font-weight: 800; }
+.youtubeProgress small { font-family: ui-monospace, monospace; white-space: nowrap; }
+.debugFallback { display: flex; align-items: baseline; gap: 9px; margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--line); }
+.debugFallback span { color: #52525b; font-size: 10px; font-weight: 800; }
+.youtubeLauncherCompact { height: 60px; display: grid; grid-template-columns: minmax(430px, 760px) minmax(250px, 1fr); align-items: center; gap: 18px; padding: 8px 20px; border-bottom: 1px solid var(--line); background: #fff7ed; }
+.youtubeLauncherCompact form { grid-template-columns: minmax(260px, 1fr) auto; align-items: center; }
+.youtubeLauncherCompact form label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+.youtubeLauncherCompact .youtubeProgress { border: 0; padding: 0; }
 .emptyActions { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin-top: 28px; }
 .localAiReady { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin-top: 18px; padding: 14px; border: 1px solid #fed7aa; border-radius: 10px; background: #fff7ed; }
 .localAiReady span { color: #c2410c; font-size: 10px; font-weight: 800; }

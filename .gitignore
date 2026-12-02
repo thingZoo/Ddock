@@ -42,3 +42,6 @@ next-env.d.ts
 
 # 빌드 전에 scripts/setup-fonts.mjs 가 만들어요
 /public/fonts
+
+# local YouTube → Admin Draft runtime evidence
+/internal-tools/youtube-content-pipeline/runs/

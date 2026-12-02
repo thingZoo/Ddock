@@ -25,12 +25,18 @@ import {
 } from "./source-metadata";
 import {
   loadLastReviewDraft,
+  loadReviewDraft,
   saveReviewDraft,
   type StorageLike,
 } from "./storage";
 import { createReviewFixture } from "./test-fixture";
 import { PUBLISHED_SCHEMA_VERSION } from "./types";
 import { validateReviewDraft } from "./validation";
+import {
+  parseYoutubeVideoId,
+  youtubeDraftFailureLabel,
+  youtubeDraftStageLabels,
+} from "./youtube-draft";
 
 class MemoryStorage implements StorageLike {
   private values = new Map<string, string>();
@@ -86,6 +92,37 @@ test("localStorage save and restore", () => {
   const storage = new MemoryStorage();
   saveReviewDraft(storage, createReviewFixture());
   assert.equal(loadLastReviewDraft(storage)?.source.video_id, "fixture-video");
+});
+
+test("different URL-generated video drafts use separate autosave keys", () => {
+  const storage = new MemoryStorage();
+  const first = createReviewFixture();
+  const second = createReviewFixture();
+  first.source.video_id = "video-one01";
+  second.source.video_id = "video-two02";
+  saveReviewDraft(storage, first);
+  saveReviewDraft(storage, second);
+  assert.equal(loadReviewDraft(storage, "video-one01")?.source.video_id, "video-one01");
+  assert.equal(loadReviewDraft(storage, "video-two02")?.source.video_id, "video-two02");
+  assert.equal(loadLastReviewDraft(storage)?.source.video_id, "video-two02");
+});
+
+test("supported YouTube URL forms are accepted", () => {
+  assert.equal(parseYoutubeVideoId("https://www.youtube.com/watch?v=G0d9CHLpnnc"), "G0d9CHLpnnc");
+  assert.equal(parseYoutubeVideoId("https://youtu.be/G0d9CHLpnnc"), "G0d9CHLpnnc");
+  assert.equal(parseYoutubeVideoId("https://youtube.com/live/G0d9CHLpnnc"), "G0d9CHLpnnc");
+});
+
+test("invalid YouTube URL is rejected before orchestration", () => {
+  assert.equal(parseYoutubeVideoId("https://example.com/watch?v=G0d9CHLpnnc"), null);
+  assert.equal(parseYoutubeVideoId("not-a-url"), null);
+});
+
+test("orchestration stages and failures have operator-facing labels", () => {
+  assert.equal(youtubeDraftStageLabels.PREPROCESSING, "스크립트를 정리하고 있어요");
+  assert.equal(youtubeDraftStageLabels.GENERATING_STEPS, "STEP과 더 알아보기를 만들고 있어요");
+  assert.equal(youtubeDraftFailureLabel("COLLECTING"), "영상 정보를 가져오지 못했어요");
+  assert.equal(youtubeDraftFailureLabel("GENERATING_STEPS"), "AI 초안 생성 중 문제가 생겼어요");
 });
 
 test("PART edit keeps ID", () => {
