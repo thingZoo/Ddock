@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import { YouTubeIcon } from "./YouTubeIcon";
@@ -14,7 +14,7 @@ import { CardStack } from "./CardStack";
 import { CompleteCard } from "./CompleteCard";
 import { ScriptTab } from "./ScriptTab";
 import { LogTab } from "./LogTab";
-import { useProgress } from "@/lib/progress";
+import { useProgress, ProgressScope } from "@/lib/progress";
 
 /** 61,240 → 6.1만 */
 function compactCount(label: string) {
@@ -26,6 +26,11 @@ function compactCount(label: string) {
 }
 
 export function VideoDetail({ course }: { course: Course }) {
+  const router=useRouter();
+  useEffect(()=>{const refresh=()=>router.refresh();window.addEventListener("focus",refresh);window.addEventListener("pageshow",refresh);return()=>{window.removeEventListener("focus",refresh);window.removeEventListener("pageshow",refresh);};},[router]);
+  return <ProgressScope value={course.progressScope??""}><VideoDetailBody key={course.progressScope??course.youtubeId} course={course}/></ProgressScope>;
+}
+function VideoDetailBody({ course }: { course: Course }) {
   const [tab, setTab] = useState<TabKey>("catchup");
   const [moreOpen, setMoreOpen] = useState(false);
   /** null 이면 파트 목록, 값이 있으면 그 파트의 가이드 */

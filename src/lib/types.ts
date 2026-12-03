@@ -143,6 +143,7 @@ export interface ScriptChapter {
 
 /** 영상 하나 = 상세페이지 하나 */
 export interface Course {
+  progressScope?: string;
   id: string;
   youtubeId: string;
   title: string;

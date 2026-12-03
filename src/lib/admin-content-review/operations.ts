@@ -215,9 +215,12 @@ export function mergeParts(
     ...source.action_utterance_ids,
   ]);
   target.steps = [...target.steps, ...source.steps];
+  target.thumbnail = target.thumbnail ?? source.thumbnail;
+  target.needs_review = true;
   target.review_reasons = unique([
     ...target.review_reasons,
     ...source.review_reasons,
+    "part_needs_review",
   ]);
   target.generation_warnings = unique([
     ...target.generation_warnings,
@@ -230,6 +233,21 @@ export function mergeParts(
   next.review_queue.forEach((item) => {
     if (item.part_id === sourcePartId) item.part_id = targetPartId;
   });
+  if (!next.review_queue.some((item) => item.type === "part_needs_review" && item.part_id === targetPartId)) {
+    next.review_queue.push({
+      review_id: nextNumericId(next.review_queue.map((item) => item.review_id), "REV-", 3),
+      type: "part_needs_review",
+      severity: "blocking",
+      part_id: targetPartId,
+      phase_id: null,
+      step_id: null,
+      utterance_ids: orderedIds(next, [
+        ...target.source_utterance_ids,
+        ...source.source_utterance_ids,
+      ]),
+      message: "PART 병합 후 제목, 목표, STEP 순서를 확인해 주세요.",
+    });
+  }
   next.draft_parts = next.draft_parts.filter((part) => part.part_id !== sourcePartId);
   return syncDerivedFields(next);
 }
@@ -347,6 +365,85 @@ export function reorderStep(
   return syncDerivedFields(next);
 }
 
+function stepLinkedUtteranceIds(step: DraftStep): string[] {
+  return unique([
+    ...step.source_utterance_ids,
+    ...step.action_lines.flatMap((line) => line.source_utterance_ids),
+    ...(step.prompt?.evidence.map((item) => item.utterance_id) ?? []),
+    ...(step.warning?.evidence.map((item) => item.utterance_id) ?? []),
+    ...step.learn_more.flatMap((item) => item.evidence.map((evidence) => evidence.utterance_id)),
+  ]);
+}
+
+function addStepEvidenceToPart(
+  draft: ReviewDraft,
+  part: DraftPart,
+  step: DraftStep,
+): void {
+  part.source_utterance_ids = orderedIds(draft, [
+    ...part.source_utterance_ids,
+    ...stepLinkedUtteranceIds(step),
+  ]);
+  part.action_utterance_ids = orderedIds(draft, [
+    ...part.action_utterance_ids,
+    ...step.source_utterance_ids,
+  ]);
+}
+
+export function copyStepToPart(
+  draft: ReviewDraft,
+  sourcePartId: string,
+  stepId: string,
+  targetPartId: string,
+): ReviewDraft {
+  const next = cloneDraft(draft);
+  const source = next.draft_parts.find((part) => part.part_id === sourcePartId);
+  const target = next.draft_parts.find((part) => part.part_id === targetPartId);
+  const original = source?.steps.find((step) => step.step_id === stepId);
+  if (!source || !target || !original || source === target) return next;
+  const copied = structuredClone(original);
+  copied.step_id = nextStepId(next, targetPartId);
+  copied.parent_part_id = targetPartId;
+  copied.order = target.steps.length + 1;
+  copied.needs_review = true;
+  target.steps.push(copied);
+  target.needs_review = true;
+  target.review_reasons = unique([...target.review_reasons, "part_needs_review"]);
+  addStepEvidenceToPart(next, target, copied);
+  return syncDerivedFields(next);
+}
+
+export function moveStepToPart(
+  draft: ReviewDraft,
+  sourcePartId: string,
+  stepId: string,
+  targetPartId: string,
+): ReviewDraft {
+  const originalSource = draft.draft_parts.find((part) => part.part_id === sourcePartId);
+  const originalTarget = draft.draft_parts.find((part) => part.part_id === targetPartId);
+  if (
+    !originalSource
+    || !originalTarget
+    || originalSource === originalTarget
+    || !originalSource.steps.some((step) => step.step_id === stepId)
+  ) return cloneDraft(draft);
+  const next = copyStepToPart(draft, sourcePartId, stepId, targetPartId);
+  const source = next.draft_parts.find((part) => part.part_id === sourcePartId);
+  const target = next.draft_parts.find((part) => part.part_id === targetPartId);
+  const copied = target?.steps.at(-1);
+  if (!source || !target || !copied) return next;
+  source.steps = source.steps.filter((step) => step.step_id !== stepId);
+  source.needs_review = true;
+  source.review_reasons = unique([...source.review_reasons, "part_needs_review"]);
+  next.review_queue.forEach((item) => {
+    if (item.step_id === stepId) {
+      item.step_id = copied.step_id;
+      item.part_id = targetPartId;
+    }
+  });
+  return syncDerivedFields(next);
+}
+
 function phaseSourceIds(draft: ReviewDraft, phase: ActionPhase): string[] {
   return orderedIds(draft, [
     ...phase.action_utterance_ids,
@@ -450,6 +547,16 @@ export function toggleEvidence(
     step.source_utterance_ids = updated.map((value) => value.utterance_id);
     step.playback_start_seconds = updated[0]?.start_seconds ?? 0;
     step.playback_end_seconds = updated.at(-1)?.end_seconds ?? 0;
+    if (!exists) {
+      part.source_utterance_ids = orderedIds(next, [
+        ...part.source_utterance_ids,
+        utteranceId,
+      ]);
+      part.action_utterance_ids = orderedIds(next, [
+        ...part.action_utterance_ids,
+        utteranceId,
+      ]);
+    }
   } else if (mode.kind === "prompt" && step.prompt) {
     step.prompt.evidence = updated;
   } else if (mode.kind === "warning" && step.warning) {

@@ -1,0 +1,44 @@
+{
+  "schema_version": "youtube_acquisition_validation_v0.1",
+  "source_url": "https://www.youtube.com/watch?v=G0d9CHLpnnc",
+  "metadata": {
+    "video_id": "G0d9CHLpnnc",
+    "title": "바이브코딩 하는 99%가 디자인을 이렇게 접근하지 않습니다. 가장 잘하는 방법 알려드립니다. (피그마 튜터 하이서)",
+    "channel_title": "빌더 조쉬 Builder Josh",
+    "channel_id": "UCxj3eVTAv9KLdrowXcuCFDQ",
+    "published_at": "2026-03-03T05:48:29Z",
+    "duration_seconds": 2156,
+    "description_raw": "Figma MCP와 디자인 시스템을 활용하고, Screenflow로 웹사이트 화면을 캡처해 Figma로 가져오는 과정을 소개해요.",
+    "default_language": "ko",
+    "default_audio_language": "ko",
+    "thumbnails": {
+      "high": {
+        "url": "https://i.ytimg.com/vi/G0d9CHLpnnc/hqdefault.jpg",
+        "width": 480,
+        "height": 360
+      }
+    },
+    "value_source": "youtube_data_api_v3",
+    "verification_status": "directly_verified"
+  },
+  "creator_chapters": [
+    {
+      "timestamp_text": "0:00",
+      "start_seconds": 0,
+      "end_seconds": 341,
+      "label": "디자인 시스템과 Figma MCP",
+      "source_type": "creator_timestamp",
+      "value_source": "youtube_description",
+      "verification_status": "directly_verified"
+    },
+    {
+      "timestamp_text": "22:15",
+      "start_seconds": 1335,
+      "end_seconds": 1652,
+      "label": "웹사이트 캡처 및 Figma 편집 도구 Screenflow 소개",
+      "source_type": "creator_timestamp",
+      "value_source": "youtube_description",
+      "verification_status": "directly_verified"
+    }
+  ]
+}

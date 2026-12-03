@@ -5,6 +5,8 @@
   "scripts": {
     "predev": "node scripts/setup-fonts.mjs",
     "dev": "next dev",
+    "predev:admin": "node scripts/setup-fonts.mjs",
+    "dev:admin": "next dev -p 3101",
     "prebuild": "node scripts/setup-fonts.mjs",
     "build": "next build",
     "start": "next start",
@@ -17,7 +19,8 @@
     "next": "16.3.1",
     "pretendard": "^1.3.9",
     "react": "19.2.8",
-    "react-dom": "19.2.8"
+    "react-dom": "19.2.8",
+    "sharp": "0.35.3"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",

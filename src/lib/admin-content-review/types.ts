@@ -125,7 +125,18 @@ export interface ReviewQueueItem {
     | "excluded_action"
     | "unattached_context"
     | "unsupported_claim_removed"
-    | "script_not_human_verified";
+    | "script_not_human_verified"
+    | "uncertain_entity"
+    | "checkpoint_missing"
+    | "prompt_removed"
+    | "weak_grounding"
+    | "source_claim_needs_verification"
+    | "unaccounted_action_anchor"
+    | "low_action_anchor_coverage"
+    | "supplemental_action_anchor"
+    | "possible_duplicate_part"
+    | "workflow_grouping_review"
+    | "writing_style_review";
   severity: ReviewSeverity;
   part_id: string | null;
   phase_id: string | null;
@@ -194,10 +205,30 @@ export interface SourceData {
   title?: string;
   source_url?: string;
   channel_name?: string;
+  channel_id?: string;
   published_at?: string;
   duration_seconds?: number;
+  description_raw?: string;
+  creator_chapters?: CreatorChapter[];
+  thumbnails?: Record<string, SourceThumbnail>;
   source_language?: string;
   [key: string]: unknown;
+}
+
+export interface CreatorChapter {
+  timestamp_text?: string;
+  start_seconds: number;
+  end_seconds?: number | null;
+  label: string;
+  source_type?: string;
+  value_source?: string;
+  verification_status?: string;
+}
+
+export interface SourceThumbnail {
+  url?: string;
+  width?: number;
+  height?: number;
 }
 
 export interface CurationGeneration {

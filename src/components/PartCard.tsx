@@ -15,7 +15,7 @@ export function PartCard({ part, onClick }: { part: Part; onClick?: () => void }
   const total = part.steps.length;
   const done = Math.min(doneOf(part.id), total);
   const complete = done >= total && total > 0;
-  const remoteThumbnail = /^https?:\/\//.test(part.thumbnail);
+  const remoteThumbnail = /^https?:\/\//.test(part.thumbnail) || part.thumbnail.startsWith("/api/content-assets/");
 
   return (
     <button

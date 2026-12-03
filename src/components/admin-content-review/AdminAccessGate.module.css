@@ -1,0 +1,16 @@
+.authenticatedRoot { min-height: 100vh; }
+.logoutButton { position: fixed; z-index: 120; right: 18px; bottom: 18px; border: 1px solid #d4d4d8; border-radius: 999px; background: rgba(255,255,255,.96); padding: 8px 13px; cursor: pointer; color: #52525b; font-size: 11px; font-weight: 750; box-shadow: 0 8px 24px rgba(24,24,27,.1); }
+.loginRoot { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: radial-gradient(circle at 50% 35%, #fff7ed, #fafafa 45%); color: #18181b; }
+.loginCard { width: min(420px, 100%); padding: 38px; border: 1px solid #e4e4e7; border-radius: 16px; background: rgba(255,255,255,.97); box-shadow: 0 18px 70px rgba(24,24,27,.1); }
+.loginCard > span { color: #f97316; font-size: 11px; font-weight: 850; letter-spacing: .12em; }
+.loginCard h1 { margin: 12px 0 26px; font-size: 32px; letter-spacing: -.05em; }
+.loginCard form { display: grid; gap: 10px; }
+.loginCard label { color: #52525b; font-size: 11px; font-weight: 750; }
+.loginCard input { height: 44px; border: 1px solid #d4d4d8; border-radius: 9px; padding: 0 12px; font: inherit; }
+.loginCard small, .setupNotice p { margin: 0; color: #71717a; font-size: 11px; line-height: 1.55; }
+.loginCard form button { height: 42px; margin-top: 8px; border: 0; border-radius: 9px; background: #18181b; color: white; cursor: pointer; font-weight: 800; }
+.loginCard form button:disabled { cursor: not-allowed; opacity: .5; }
+.setupNotice { padding: 16px; border: 1px solid #fed7aa; border-radius: 10px; background: #fff7ed; }
+.setupNotice strong { display: block; margin-bottom: 6px; color: #c2410c; font-size: 13px; }
+.setupNotice code { border-radius: 4px; background: white; padding: 2px 4px; }
+.errorText { margin: 14px 0 0; color: #b91c1c; font-size: 11px; font-weight: 700; }

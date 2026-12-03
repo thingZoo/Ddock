@@ -1,6 +1,7 @@
 "use client";
 
-import { Suspense } from "react";
+import { Suspense, useEffect, useState } from "react";
+import type { UserCatalog } from "@/lib/published-content/catalog";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Home } from "@/components/ddock/Home";
 import { Explore } from "@/components/ddock/Explore";
@@ -17,6 +18,14 @@ import { exploreTabs, type ExploreTab } from "@/data/ddockExplore";
  * 투표 결과는 별도 라우트(/poll/[id])예요.
  */
 function Shell() {
+  const [catalog,setCatalog]=useState<UserCatalog>({weekly:[],popular:[],sections:[],videos:[]});
+  const [loadError,setLoadError]=useState(false);
+  useEffect(()=>{
+    let active=true;
+    const refresh=()=>fetch("/api/videos",{cache:"no-store"}).then(async r=>{if(!r.ok)throw new Error("조회 실패");const data=await r.json();if(active){setCatalog(data);setLoadError(false);}}).catch(()=>{if(active){setCatalog({weekly:[],popular:[],sections:[],videos:[]});setLoadError(true);}});
+    void refresh();window.addEventListener("focus",refresh);window.addEventListener("pageshow",refresh);
+    return()=>{active=false;window.removeEventListener("focus",refresh);window.removeEventListener("pageshow",refresh);};
+  },[]);
   const router = useRouter();
   const params = useSearchParams();
 
@@ -42,14 +51,17 @@ function Shell() {
 
   return (
     <>
+      {loadError&&<p role="alert">영상 목록을 불러오지 못했습니다. 잠시 후 다시 열어 주세요.</p>}
       {tab === "home" ? (
         <Home
+          weekly={catalog.weekly}
+          popular={catalog.popular}
           onPollSelect={(pollId) => router.push(`/poll/${pollId}`)}
           onVideoSelect={openVideo}
         />
       ) : null}
       {tab === "discover" ? (
-        <Explore tab={subTab} onTabChange={goSubTab} onVideoSelect={openVideo} />
+        <Explore tab={subTab} onTabChange={goSubTab} onVideoSelect={openVideo} catalogSections={catalog.sections} catalogVideos={catalog.videos} />
       ) : null}
       {tab === "depot" || tab === "profile" ? <ComingSoon which={tab} /> : null}
       <TabBar active={tab} onChange={goTab} />

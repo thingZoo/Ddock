@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useSyncExternalStore } from "react";
+import { createContext, useContext, useCallback, useSyncExternalStore } from "react";
+export const ProgressScope = createContext("");
 
 /** partId → 끝낸 STEP 수 */
 export type Progress = Record<string, number>;
@@ -55,19 +56,21 @@ const getServerSnapshot = () => EMPTY;
  * 서버가 붙기 전까지는 localStorage 하나로 버팁니다 (기기별로만 남아요).
  */
 export function useProgress() {
+  const scope=useContext(ProgressScope);
   const progress = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 
-  const doneOf = useCallback((partId: string) => progress[partId] ?? 0, [progress]);
+  const doneOf = useCallback((partId: string) => progress[scope?`${scope}:${partId}`:partId] ?? 0, [progress,scope]);
 
   /**
    * 지금 몇 번째 카드까지 왔는지 그대로 기록해요.
    * 뒤로 가거나 "처음으로" 를 누르면 게이지도 같이 줄어듭니다.
    */
   const setDone = useCallback((partId: string, n: number) => {
+    partId=scope?`${scope}:${partId}`:partId;
     const next = Math.max(0, n);
     if ((state[partId] ?? 0) === next) return;
     persist({ ...state, [partId]: next });
-  }, []);
+  }, [scope]);
 
   const resetAll = useCallback(() => persist({}), []);
 

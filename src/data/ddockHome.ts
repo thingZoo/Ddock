@@ -27,7 +27,7 @@ export interface VideoItem {
   thumbnail: string;
   duration: string;
   channelName: string;
-  channelAvatar: string;
+  channelAvatar?: string;
   likeCount: string;
   viewCount: string;
   /** 시청 진행률(0~1). 0이면 진행 바를 그리지 않는다. */
@@ -78,7 +78,6 @@ export const heroPolls: Poll[] = [
 export const weeklyVideos: VideoItem[] = [
   {
     id: 'weekly-1',
-    courseId: 'claude-code-video-edit', // TODO 임시 연결 — 실제 코스 붙으면 교체
     title: 'Figma Motion과 생성형 플러그인/셰이더를 활용해 30분 만에 바이럴 광고 캠페인 제작하기',
     thumbnail: "/ddock/mock/video-1.png",
     duration: '11:27',

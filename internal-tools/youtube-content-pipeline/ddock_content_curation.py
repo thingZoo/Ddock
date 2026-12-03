@@ -264,6 +264,10 @@ def build_source_contract(
     source_data: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     metadata = _metadata(source_data)
+    preserved_metadata = result.get("source_metadata")
+    if not metadata and isinstance(preserved_metadata, dict):
+        metadata = preserved_metadata
+    source_document = source_data if isinstance(source_data, dict) else {}
     processed = result.get("processed_chapter")
     processed = processed if isinstance(processed, dict) else {}
     generation = result.get("content_chapter_generation")
@@ -286,6 +290,7 @@ def build_source_contract(
             metadata.get("channel_title"),
             metadata.get("channel_name"),
         ),
+        "channel_id": _first(result.get("channel_id"), metadata.get("channel_id")),
         "published_at": _first(result.get("published_at"), metadata.get("published_at")),
         "duration_seconds": _first(
             result.get("duration_seconds"),
@@ -301,6 +306,13 @@ def build_source_contract(
         "content_chapter_schema_version": generation.get("schema_version"),
         "view_count": _integer_or_none(metadata.get("view_count")),
         "like_count": _integer_or_none(metadata.get("like_count")),
+        "description_raw": _first(
+            result.get("description_raw"), metadata.get("description_raw")
+        ),
+        "creator_chapters": _first(
+            result.get("creator_chapters"), source_document.get("creator_chapters")
+        ),
+        "thumbnails": _first(result.get("thumbnails"), metadata.get("thumbnails")),
     }
     for key, value in optional.items():
         if value is not None and value != "":

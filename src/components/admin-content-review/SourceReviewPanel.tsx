@@ -1,9 +1,8 @@
-import { isReviewItemResolved } from "@/lib/admin-content-review/validation";
+import { groupReviewQueue, reviewGroupForId, type ReviewQueueGroup } from "@/lib/admin-content-review/review-queue";
 import type {
   EditorSelection,
   EvidenceMode,
   ReviewDraft,
-  ReviewQueueItem,
 } from "@/lib/admin-content-review/types";
 import styles from "./AdminContentReview.module.css";
 
@@ -14,17 +13,6 @@ const tabLabels: Record<RightPanelTab, string> = {
   source: "원본 근거",
   queue: "검토 필요",
   phases: "작업 단계",
-};
-
-const reviewTypeLabels: Record<ReviewQueueItem["type"], string> = {
-  unassigned_phase: "미배치 작업",
-  phase_context_too_broad: "작업 맥락 범위 확인",
-  part_needs_review: "PART 검토 필요",
-  step_needs_review: "STEP 검토 필요",
-  excluded_action: "제외된 작업",
-  unattached_context: "연결되지 않은 맥락",
-  unsupported_claim_removed: "근거 없는 문장 제거",
-  script_not_human_verified: "스크립트 검수 필요",
 };
 
 function evidenceModeLabel(mode: Exclude<EvidenceMode, null>): string {
@@ -47,13 +35,8 @@ interface SourceReviewPanelProps {
   onEvidenceModeClose: () => void;
 }
 
-function reviewTarget(item: ReviewQueueItem): EditorSelection {
-  if (item.step_id && item.part_id) {
-    return { kind: "step", partId: item.part_id, stepId: item.step_id };
-  }
-  if (item.part_id) return { kind: "part", partId: item.part_id };
-  if (item.phase_id) return { kind: "phase", phaseId: item.phase_id };
-  return { kind: "review", reviewId: item.review_id };
+function reviewTarget(group: ReviewQueueGroup): EditorSelection {
+  return { kind: "review", reviewId: group.id };
 }
 
 function evidenceContext(draft: ReviewDraft, mode: Exclude<EvidenceMode, null>) {
@@ -61,7 +44,9 @@ function evidenceContext(draft: ReviewDraft, mode: Exclude<EvidenceMode, null>) 
   const step = part?.steps.find((value) => value.step_id === mode.stepId);
   if (!part || !step) return { allowed: new Set<string>(), selected: new Set<string>() };
   const allowed = new Set(
-    mode.kind === "step" ? part.action_utterance_ids : part.source_utterance_ids,
+    mode.kind === "step"
+      ? draft.script.map((row) => row.utterance_id)
+      : part.source_utterance_ids,
   );
   const selected = new Set(
     mode.kind === "step"
@@ -91,6 +76,8 @@ function selectedRows(draft: ReviewDraft, selection: EditorSelection) {
     const phase = draft.action_phases.find((value) => value.phase_id === selection.phaseId);
     phase?.action_utterance_ids.forEach((id) => primary.add(id));
     phase?.context_utterance_ids.forEach((id) => context.add(id));
+  } else if (selection.kind === "review") {
+    reviewGroupForId(draft, selection.reviewId)?.utterance_ids.forEach((id) => primary.add(id));
   }
   return { primary, context };
 }
@@ -112,8 +99,8 @@ export function SourceReviewPanel({
   const chapterMap = new Map(
     draft.script_chapters.map((chapter) => [chapter.chapter_id, chapter]),
   );
-  const queue = draft.review_queue.filter(
-    (item) => queueFilter === "all" || item.severity === queueFilter,
+  const queue = groupReviewQueue(draft).filter(
+    (group) => queueFilter === "all" || group.severity === queueFilter,
   );
 
   return (
@@ -207,21 +194,21 @@ export function SourceReviewPanel({
             ))}
           </div>
           <div className={styles.queueList}>
-            {queue.map((item) => {
-              const resolved = isReviewItemResolved(draft, item);
+            {queue.map((group) => {
               return (
                 <button
-                  key={item.review_id}
-                  className={`${styles.queueCard} ${item.severity === "blocking" ? styles.queueBlocking : styles.queueWarning}`}
-                  onClick={() => onSelect(reviewTarget(item))}
+                  key={group.id}
+                  className={`${styles.queueCard} ${group.severity === "blocking" ? styles.queueBlocking : styles.queueWarning}`}
+                  onClick={() => onSelect(reviewTarget(group))}
                 >
                   <span className={styles.queueCardTop}>
-                    <strong>{reviewTypeLabels[item.type]}</strong>
-                    <span>{resolved ? "해결됨" : item.severity === "blocking" ? "필수 확인" : "주의"}</span>
+                    <strong>{group.label}</strong>
+                    <span>{group.resolved ? "해결됨" : group.severity === "blocking" ? "필수 확인" : "주의"}</span>
                   </span>
-                  <span className={styles.queueMessage}>{item.message}</span>
+                  <span className={styles.queueMessage}>{group.explanation}</span>
                   <small>
-                    {[item.part_id, item.phase_id, item.step_id].filter(Boolean).join(" · ") || item.review_id}
+                    {group.items.length > 1 ? `${group.items.length}건 묶음 · ` : ""}
+                    {[group.part_id, group.phase_id, group.step_id].filter(Boolean).join(" · ") || "전체 구성"}
                   </small>
                 </button>
               );
