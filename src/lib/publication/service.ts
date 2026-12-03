@@ -1,5 +1,6 @@
 import "server-only";
 import sharp from "sharp";
+import { forEachConcurrent } from "./concurrency";
 import { assertPublishedContent } from "../published-content/guard";
 import { publishedContentToCourse } from "../published-content/adapter";
 import {
@@ -207,7 +208,7 @@ export async function commitPublication(revision: string) {
   if (row.state === "ready") validateStoredReadyRevision(row);
   else validateManifest(row.manifest);
   // Re-read every object before moving the public pointer, including on retries.
-  for (const a of row.manifest.assets) {
+  await forEachConcurrent(row.manifest.assets, 8, async (a) => {
     const bytes = new Uint8Array(
       await (
         await cloudRequest(
@@ -220,7 +221,7 @@ export async function commitPublication(revision: string) {
         "저장되지 않은 자산이 있어 공개하지 않았습니다.",
         409,
       );
-  }
+  });
   return rpc("ddock_commit_publication", { p_revision: revision });
 }
 export async function changePublication(
@@ -238,7 +239,7 @@ export async function changePublication(
     const row = await readRevision(target);
     if (!row || row.state !== "ready" || row.manifest.video_id !== video)
       throw new PublicationError("복구할 공개 이력을 찾지 못했습니다.", 404);
-    for (const a of row.manifest.assets) {
+    await forEachConcurrent(row.manifest.assets, 8, async (a) => {
       const bytes = new Uint8Array(
         await (
           await cloudRequest(
@@ -251,7 +252,7 @@ export async function changePublication(
           "이전 버전의 자산을 확인하지 못했습니다.",
           409,
         );
-    }
+    });
     validateStoredReadyRevision(row);
   }
   return rpc("ddock_change_publication", {
