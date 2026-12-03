@@ -22,7 +22,11 @@ import {
 } from "./protocol";
 import { VALIDATOR_SHA256 } from "./validator-version";
 
-export function validateManifest(value: unknown): asserts value is Manifest {
+const CURRENT_VALIDATORS = new Set([VALIDATOR_SHA256]);
+// Historical manifests are accepted only after the server confirms a ready,
+// immutable revision. New publication requests always require CURRENT_VALIDATORS.
+const STORED_READY_VALIDATORS = new Set([VALIDATOR_SHA256, "396ecbb1db12ecfe18ace2bb340e24506ad819ee7e8879dbf30754c637bec57c"]);
+function validateManifestForVersions(value: unknown, versions: ReadonlySet<string>): asserts value is Manifest {
   const m = value as Manifest;
   if (
     !m ||
@@ -33,9 +37,9 @@ export function validateManifest(value: unknown): asserts value is Manifest {
   )
     throw new PublicationError("올바른 발행 패키지가 필요합니다.");
   assertPublishedContent(m.content);
-  if (m.validation?.validator_sha256 !== VALIDATOR_SHA256)
+  if (!versions.has(m.validation?.validator_sha256))
     throw new PublicationError(
-      "최종 검증기 버전이 다릅니다. 현재 버전으로 다시 검증해 주세요.",
+      "관리자와 운영 서버의 발행 검증기 버전이 다릅니다. 콘텐츠 재검수가 아니라 운영 서버 업데이트가 필요합니다. 로컬 발행 파일은 보존됩니다.",
       422,
     );
   if (
@@ -122,6 +126,14 @@ export function validateManifest(value: unknown): asserts value is Manifest {
       "사용자 화면에 필요한 캐치업·스크립트가 없습니다.",
     );
 }
+export function validateManifest(value: unknown): asserts value is Manifest {
+  validateManifestForVersions(value, CURRENT_VALIDATORS);
+}
+export function validateStoredReadyRevision(row: { state: string; manifest: Manifest; manifest_hash: string }) {
+  if (row.state !== "ready" || sha256(canonicalJson(row.manifest)) !== row.manifest_hash)
+    throw new PublicationError("저장된 공개 이력의 검증 정보가 일치하지 않습니다.", 409);
+  validateManifestForVersions(row.manifest, STORED_READY_VALIDATORS);
+}
 export function objectKey(m: Manifest, a: Asset) {
   return `${m.video_id}/${m.revision_id}/${a.logical_path}`;
 }
@@ -192,7 +204,8 @@ export async function uploadAsset(revision: string, id: string, bytes: Buffer) {
 export async function commitPublication(revision: string) {
   const row = await readRevision(revision);
   if (!row) throw new PublicationError("발행 요청을 찾지 못했습니다.", 404);
-  validateManifest(row.manifest);
+  if (row.state === "ready") validateStoredReadyRevision(row);
+  else validateManifest(row.manifest);
   // Re-read every object before moving the public pointer, including on retries.
   for (const a of row.manifest.assets) {
     const bytes = new Uint8Array(
@@ -239,7 +252,7 @@ export async function changePublication(
           409,
         );
     }
-    validateManifest(row.manifest);
+    validateStoredReadyRevision(row);
   }
   return rpc("ddock_change_publication", {
     p_video: video,

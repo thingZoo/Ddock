@@ -61,8 +61,12 @@ _CONCEPT_OVERRIDE_SIGNAL = re.compile(
 _WHY_LEAK = re.compile(r"때문|왜냐|이유는|하려고|덕분")
 _GROUNDING_TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9.+#/_-]*|[가-힣]{2,}|\d+(?:\.\d+)?%?")
 _PROMPT_CUE = re.compile(
-    r"프롬프트|prompt|명령어|command|라고\s*요청|요청해|입력해|입력하",
+    r"프롬프트|prompt|명령어|command|라고\s*(?:요청|말|지시)|요청해|입력해|입력하|예를\s*들어\s*['\"“‘]",
     re.IGNORECASE,
+)
+_CONCRETE_ACTION_CLAIM = re.compile(
+    r"(?:추가|연결|설치|저장|적용|수정|빌드|설정|생성|구현|변경|입력)"
+    r"(?:했|해\s*(?:두|봤|보았)|하(?:고|면|세|십)|해(?:요|서)|합니다)"
 )
 _KOREAN_PARTICLE_SUFFIXES = (
     "으로", "에서", "에게", "까지", "부터", "처럼", "보다", "이나", "거나",
@@ -72,10 +76,34 @@ _KOREAN_PARTICLE_SUFFIXES = (
 
 def _action_worthy_text(value: Any) -> bool:
     text = str(value or "")
+    # A demonstrated or instructed operation remains an action even when the
+    # same utterance also explains its reason, structure or background.
+    if _CONCRETE_ACTION_CLAIM.search(text):
+        return True
     if not _ACTION_SIGNAL.search(text) or not _DIRECT_OPERATION_SIGNAL.search(text):
         return False
     if _CONCEPT_ONLY_SIGNAL.search(text) and not _CONCEPT_OVERRIDE_SIGNAL.search(text):
         return False
+    return True
+
+
+def prompt_is_source_backed(text: str, source: str) -> bool:
+    """Accept a contiguous span or ordered complete quotations, without rewriting."""
+    normalize = lambda value: re.sub(r"\s+", " ", value).strip()
+    if not normalize(text):
+        return False
+    if normalize(text) in normalize(source):
+        return True
+    lines = [normalize(line) for line in text.splitlines() if normalize(line)]
+    if len(lines) < 2:
+        return False
+    quotes = [normalize(match.group(1) or match.group(2)) for match in re.finditer(r'''["“]([^"”\n]{2,400})["”]|['‘]([^'’\n]{2,400})['’]''', source)]
+    cursor = 0
+    for line in lines:
+        try:
+            cursor = quotes.index(line, cursor) + 1
+        except ValueError:
+            return False
     return True
 
 
@@ -433,9 +461,8 @@ def validate_ddock_content(package: Any) -> dict[str, list[str]]:
                         for value in block_ids
                         if value in known_rows
                     )
-                    prompt_text = re.sub(r"\s+", " ", str(block.get("text") or "")).strip()
-                    normalized_source = re.sub(r"\s+", " ", source_text)
-                    if not prompt_text or prompt_text not in normalized_source:
+                    prompt_text = str(block.get("text") or "").strip()
+                    if not prompt_is_source_backed(prompt_text, source_text):
                         errors.append(f"{block_prefix}:unsupported_prompt")
                     elif not _PROMPT_CUE.search(source_text):
                         errors.append(f"{block_prefix}:missing_prompt_source_cue")

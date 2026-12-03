@@ -6,8 +6,7 @@ import type { PromptBlock as PromptBlockType } from "@/lib/types";
 
 /**
  * 프롬프트 블록 (355:9792)
- * 카드가 늘어나면 안 돼서 4줄까지만 보여주고 …로 자릅니다.
- * 복사는 잘린 화면 글이 아니라 원문 전체가 들어가요.
+ * 고정 크기 안에서 본문만 스크롤하고 원문 전체를 복사합니다.
  */
 export function PromptBlock({ prompt }: { prompt: PromptBlockType }) {
   const [copied, setCopied] = useState(false);
@@ -32,7 +31,7 @@ export function PromptBlock({ prompt }: { prompt: PromptBlockType }) {
           <Image src="/icons/copy.svg" alt="" width={12} height={12} />
         </button>
       </div>
-      <p className="t-2xs-semibold clamp-4 whitespace-pre-wrap text-zinc-600">{prompt.code}</p>
+      <p tabIndex={0} aria-label="프롬프트 내용" className="t-2xs-semibold min-h-0 flex-1 overflow-y-auto overscroll-contain whitespace-pre-wrap break-words text-zinc-600">{prompt.code}</p>
     </div>
   );
 }
