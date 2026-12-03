@@ -1,11 +1,14 @@
 import { useState } from "react";
+import Image from "next/image";
 import {
   assignPhaseToPart,
+  copyStepToPart,
   createPartFromPhase,
   deletePart,
   deleteStep,
   excludePhase,
   mergeParts,
+  moveStepToPart,
   reorderPart,
   reorderStep,
   splitPartAtStep,
@@ -17,7 +20,17 @@ import type {
   ReviewDraft,
   RichSegmentType,
 } from "@/lib/admin-content-review/types";
-import { isReviewItemResolved } from "@/lib/admin-content-review/validation";
+import {
+  formatSourceDuration,
+  formatSourcePublishedAt,
+  sourceDisplayChannel,
+  sourceDisplayTitle,
+} from "@/lib/admin-content-review/source-metadata";
+import { groupReviewQueue, reviewGroupForId } from "@/lib/admin-content-review/review-queue";
+import type {
+  ScreenshotCandidate,
+  ScreenshotCandidateSet,
+} from "@/lib/admin-content-review/youtube-images";
 import styles from "./AdminContentReview.module.css";
 
 export type DraftMutator = (mutator: (draft: ReviewDraft) => void) => void;
@@ -29,6 +42,10 @@ interface EditorPanelProps {
   replace: (draft: ReviewDraft) => void;
   onSelect: (selection: EditorSelection) => void;
   onEvidenceMode: (mode: Exclude<EvidenceMode, null>) => void;
+  screenshotCandidates: ScreenshotCandidateSet | null;
+  screenshotLoading: boolean;
+  screenshotError: string | null;
+  onSelectScreenshot: (partId: string, candidate: ScreenshotCandidate) => Promise<void>;
 }
 
 function Field({
@@ -88,6 +105,17 @@ function reviewReasonLabel(reason: string): string {
     unattached_context: "연결되지 않은 맥락",
     unsupported_claim_removed: "근거 없는 문장 제거",
     script_not_human_verified: "스크립트 검수 필요",
+    uncertain_entity: "이름 확인 필요",
+    checkpoint_missing: "완료 확인 근거 없음",
+    prompt_removed: "프롬프트 제거",
+    weak_grounding: "근거 연결 확인",
+    source_claim_needs_verification: "원본 주장 확인 필요",
+    unaccounted_action_anchor: "확인되지 않은 작업",
+    low_action_anchor_coverage: "일부 작업이 PART에 포함되지 않았어요",
+    supplemental_action_anchor: "추가로 발견한 작업이에요",
+    possible_duplicate_part: "비슷한 PART를 확인해 주세요",
+    workflow_grouping_review: "PART 구성을 다시 확인해 주세요",
+    writing_style_review: "사용자 문구를 자연스럽게 다듬어 주세요",
   };
   return labels[reason] ?? reason;
 }
@@ -100,6 +128,27 @@ function VideoDetailEditor({ draft, mutate }: { draft: ReviewDraft; mutate: Draf
         title="영상 정보"
         description="사용자 화면에 표시될 추천 문구, 도구, 태그를 검수합니다."
       />
+      <section className={styles.editorCard} aria-label="원본 영상 정보">
+        <div className={styles.cardHeader}>
+          <div><span className={styles.eyebrow}>원본</span><h3>원본 영상 정보</h3></div>
+        </div>
+        <dl className={styles.sourceMetadataGrid}>
+          <div><dt>영상 제목</dt><dd>{sourceDisplayTitle(draft.source)}</dd></div>
+          <div><dt>채널/제작자</dt><dd>{sourceDisplayChannel(draft.source)}</dd></div>
+          <div><dt>게시일</dt><dd>{formatSourcePublishedAt(draft.source.published_at)}</dd></div>
+          <div><dt>영상 길이</dt><dd>{formatSourceDuration(draft.source.duration_seconds)}</dd></div>
+          <div className={styles.sourceUrlRow}>
+            <dt>원본 URL</dt>
+            <dd>
+              {draft.source.source_url ? (
+                <a href={draft.source.source_url} target="_blank" rel="noreferrer">
+                  {draft.source.source_url}
+                </a>
+              ) : "URL 정보 없음"}
+            </dd>
+          </div>
+        </dl>
+      </section>
       <section className={styles.editorCard}>
         <div className={styles.cardHeader}>
           <div><span className={styles.eyebrow}>추천</span><h3>추천 문구</h3></div>
@@ -204,18 +253,33 @@ function PartEditor({
   mutate,
   replace,
   onSelect,
+  screenshotCandidates,
+  screenshotLoading,
+  screenshotError,
+  onSelectScreenshot,
 }: {
   draft: ReviewDraft;
   partId: string;
   mutate: DraftMutator;
   replace: (draft: ReviewDraft) => void;
   onSelect: (selection: EditorSelection) => void;
+  screenshotCandidates: ScreenshotCandidateSet | null;
+  screenshotLoading: boolean;
+  screenshotError: string | null;
+  onSelectScreenshot: (partId: string, candidate: ScreenshotCandidate) => Promise<void>;
 }) {
   const part = draft.draft_parts.find((value) => value.part_id === partId);
   if (!part) return <MissingEditor />;
   const index = draft.draft_parts.findIndex((value) => value.part_id === partId);
   const previous = draft.draft_parts[index - 1];
   const nextPart = draft.draft_parts[index + 1];
+  const candidates = screenshotCandidates?.items.find((item) => item.part_id === partId)?.candidates ?? [];
+  const mergeSuggested = part.steps.length === 1;
+  const mergeWith = (targetPartId: string, sourcePartId: string, adjacentTitle: string) => {
+    if (!window.confirm(`“${part.title}”과 “${adjacentTitle}”을 한 PART로 합칠까요?\n\n두 PART의 STEP과 원본 근거는 모두 유지되고, 병합한 PART는 다시 검토 필요 상태가 됩니다.`)) return;
+    replace(mergeParts(draft, targetPartId, sourcePartId));
+    onSelect({ kind: "part", partId: targetPartId });
+  };
   return (
     <div className={styles.editorStack}>
       <SectionTitle title={`${part.part_id} · PART 편집`} description="PART ID와 원본 근거는 유지하고 사용자용 문구를 정리합니다." />
@@ -238,6 +302,40 @@ function PartEditor({
       </section>
 
       <section className={styles.editorCard}>
+        <div className={styles.cardHeader}>
+          <div><span className={styles.eyebrow}>대표 이미지</span><h3>영상 장면을 골라요</h3></div>
+          {part.thumbnail && <span className={styles.resolvedBadge}>선택됨</span>}
+        </div>
+        {part.thumbnail && (
+          <div className={styles.selectedImagePreview}>
+            <Image src={part.thumbnail.relative_path} alt={`${part.title} 대표 이미지`} fill sizes="680px" unoptimized />
+          </div>
+        )}
+        {screenshotLoading ? (
+          <p className={styles.helperText}>이 PART의 이미지 후보를 불러오고 있어요.</p>
+        ) : candidates.length ? (
+          <div className={styles.imageCandidateGrid}>
+            {candidates.map((candidate) => (
+              <article key={`${candidate.relative_path}-${candidate.candidate_index}`} className={styles.imageCandidateCard}>
+                <div className={styles.imageCandidatePreview}>
+                  <Image src={candidate.image_url} alt={`${part.title} 이미지 후보 ${candidate.candidate_index}`} fill sizes="220px" unoptimized />
+                </div>
+                <div>
+                  <span>{candidate.target_timestamp || `${Math.round(candidate.target_seconds)}초`}</span>
+                  <button className={styles.secondaryButton} onClick={() => void onSelectScreenshot(partId, candidate)}>대표 이미지로 선택</button>
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <div className={styles.readOnlyNotice}>
+            <strong>선택할 이미지 후보가 없습니다.</strong>
+            <p>{screenshotError || "이 초안에는 아직 영상 장면 후보가 없어요. 새 YouTube 초안을 만들면 이미지 후보도 함께 준비합니다."}</p>
+          </div>
+        )}
+      </section>
+
+      <section className={styles.editorCard}>
         <div className={styles.cardHeader}><div><span className={styles.eyebrow}>원본 근거</span><h3>원본 연결</h3></div></div>
         <dl className={styles.definitionGrid}>
           <div><dt>스크립트 챕터</dt><dd>{part.source_script_chapter_ids.join(", ") || "—"}</dd></div>
@@ -253,11 +351,17 @@ function PartEditor({
 
       <section className={styles.editorCard}>
         <div className={styles.cardHeader}><div><span className={styles.eyebrow}>PART 작업</span><h3>PART 구조</h3></div></div>
+        {mergeSuggested && (previous || nextPart) && (
+          <div className={styles.mergeSuggestion}>
+            <strong>STEP이 {part.steps.length}개인 PART예요.</strong>
+            <span>앞뒤 PART와 같은 작업 흐름이라면 병합할 수 있어요. 목표나 결과가 다르면 분리 상태를 유지하세요.</span>
+          </div>
+        )}
         <div className={styles.actionRow}>
           <button className={styles.secondaryButton} disabled={!previous} onClick={() => replace(reorderPart(draft, partId, -1))}>↑ 위로</button>
           <button className={styles.secondaryButton} disabled={!nextPart} onClick={() => replace(reorderPart(draft, partId, 1))}>↓ 아래로</button>
-          <button className={styles.secondaryButton} disabled={!previous} onClick={() => previous && replace(mergeParts(draft, previous.part_id, partId))}>이전과 병합</button>
-          <button className={styles.secondaryButton} disabled={!nextPart} onClick={() => nextPart && replace(mergeParts(draft, partId, nextPart.part_id))}>다음과 병합</button>
+          <button className={styles.secondaryButton} disabled={!previous} onClick={() => previous && mergeWith(previous.part_id, partId, previous.title)}>이전과 병합</button>
+          <button className={styles.secondaryButton} disabled={!nextPart} onClick={() => nextPart && mergeWith(partId, nextPart.part_id, nextPart.title)}>다음과 병합</button>
           <button
             className={styles.dangerButton}
             onClick={() => {
@@ -294,6 +398,8 @@ function StepEditor({
 }) {
   const part = draft.draft_parts.find((value) => value.part_id === partId);
   const step = part?.steps.find((value) => value.step_id === stepId);
+  const targetParts = draft.draft_parts.filter((value) => value.part_id !== partId);
+  const [targetPartId, setTargetPartId] = useState(targetParts[0]?.part_id ?? "");
   if (!part || !step) return <MissingEditor />;
   const stepIndex = part.steps.findIndex((value) => value.step_id === stepId);
   const updateStep = (callback: (target: DraftStep) => void) =>
@@ -358,7 +464,7 @@ function StepEditor({
           ))}
         </div>
         <div className={styles.evidenceBox}>
-          <div><strong>STEP 근거 구간</strong><span>상위 PART의 작업 구간 안에서 선택합니다.</span></div>
+          <div><strong>STEP 근거 구간</strong><span>전체 원본에서 선택할 수 있어요. 다른 PART 구간을 고르면 현재 PART에도 자동으로 연결됩니다.</span></div>
           <button className={styles.secondaryButton} onClick={() => onEvidenceMode({ kind: "step", partId, stepId })}>근거 구간 선택</button>
           <EvidenceChips ids={step.source_utterance_ids} />
         </div>
@@ -394,6 +500,51 @@ function StepEditor({
             </div>
           ))}
         </div>
+      </section>
+
+      <section className={styles.editorCard}>
+        <div className={styles.cardHeader}>
+          <div><span className={styles.eyebrow}>STEP 옮기기</span><h3>다른 PART에 복사하거나 이동해요</h3></div>
+        </div>
+        <p className={styles.helperText}>STEP의 제목, 작업 문장, 근거, 프롬프트, 주의, 더 알아보기를 함께 옮깁니다. 복사는 원본 STEP을 남기고, 이동은 원본 PART에서 STEP을 제거해요.</p>
+        {targetParts.length ? (
+          <div className={styles.stepTransferRow}>
+            <label className={styles.field}>
+              <span>대상 PART</span>
+              <select value={targetPartId} onChange={(event) => setTargetPartId(event.target.value)}>
+                {targetParts.map((target) => <option key={target.part_id} value={target.part_id}>{target.part_id} · {target.title}</option>)}
+              </select>
+            </label>
+            <div className={styles.actionRow}>
+              <button
+                className={styles.secondaryButton}
+                disabled={!targetPartId}
+                onClick={() => {
+                  const next = copyStepToPart(draft, partId, stepId, targetPartId);
+                  const copied = next.draft_parts.find((value) => value.part_id === targetPartId)?.steps.at(-1);
+                  replace(next);
+                  if (copied) onSelect({ kind: "step", partId: targetPartId, stepId: copied.step_id });
+                }}
+              >
+                대상 PART에 복사
+              </button>
+              <button
+                className={styles.primaryButton}
+                disabled={!targetPartId}
+                onClick={() => {
+                  const target = draft.draft_parts.find((value) => value.part_id === targetPartId);
+                  if (!target || !window.confirm(`“${step.action_title}” STEP을 ${target.part_id}로 이동할까요?\n\n내용과 근거는 유지되고, 현재 PART에서는 이 STEP이 사라집니다.`)) return;
+                  const next = moveStepToPart(draft, partId, stepId, targetPartId);
+                  const moved = next.draft_parts.find((value) => value.part_id === targetPartId)?.steps.at(-1);
+                  replace(next);
+                  if (moved) onSelect({ kind: "step", partId: targetPartId, stepId: moved.step_id });
+                }}
+              >
+                대상 PART로 이동
+              </button>
+            </div>
+          </div>
+        ) : <p className={styles.emptyMessage}>이동할 다른 PART가 없습니다.</p>}
       </section>
 
       <section className={styles.editorCard}>
@@ -464,9 +615,70 @@ function UnassignedEditor({ draft, phaseId, replace, onSelect }: { draft: Review
   );
 }
 
-function ReviewSummary({ draft }: { draft: ReviewDraft }) {
-  const unresolved = draft.review_queue.filter((item) => !isReviewItemResolved(draft, item));
-  return <div className={styles.editorStack}><SectionTitle title="검토 필요" description="원인이 되는 항목을 수정하면 발행 전 필수 확인에서 사라집니다." /><section className={styles.editorCard}><div className={styles.metricGrid}><div><strong>{unresolved.filter((item) => item.severity === "blocking").length}</strong><span>필수 확인</span></div><div><strong>{unresolved.filter((item) => item.severity === "warning").length}</strong><span>주의</span></div><div><strong>{draft.unassigned_phases.filter((item) => !item.excluded_reason?.trim()).length}</strong><span>미해결 작업</span></div></div><p className={styles.helperText}>오른쪽 검토 필요 탭에서 항목을 선택하면 관련 편집 화면과 원본 근거로 이동합니다.</p></section></div>;
+function ReviewSummary({ draft, reviewId, onSelect }: { draft: ReviewDraft; reviewId?: string; onSelect: (selection: EditorSelection) => void }) {
+  const groups = groupReviewQueue(draft);
+  const unresolved = groups.filter((group) => !group.resolved);
+  const selectedGroup = reviewGroupForId(draft, reviewId);
+  if (selectedGroup) {
+    const target = selectedGroup.step_id && selectedGroup.part_id
+      ? { kind: "step" as const, partId: selectedGroup.part_id, stepId: selectedGroup.step_id }
+      : selectedGroup.part_id
+        ? { kind: "part" as const, partId: selectedGroup.part_id }
+        : selectedGroup.phase_id
+          ? { kind: "phase" as const, phaseId: selectedGroup.phase_id }
+          : null;
+    return (
+      <div className={styles.editorStack}>
+        <SectionTitle title={selectedGroup.label} description={selectedGroup.resolved ? "이 항목은 현재 해결된 상태예요." : "아래 순서대로 확인해 주세요."} />
+        <section className={`${styles.editorCard} ${selectedGroup.severity === "blocking" ? styles.blockingCard : ""}`}>
+          <span className={selectedGroup.resolved ? styles.resolvedKicker : styles.blockingKicker}>
+            {selectedGroup.resolved ? "해결됨" : selectedGroup.severity === "blocking" ? "발행 전 필수 확인" : "주의"}
+          </span>
+          <h3>{selectedGroup.explanation}</h3>
+          <p className={styles.reviewActionText}>{selectedGroup.action}</p>
+          {selectedGroup.items.length > 1 && <p className={styles.helperText}>비슷한 항목 {selectedGroup.items.length}건을 하나로 묶어 보여주고 있어요.</p>}
+          <EvidenceChips ids={selectedGroup.utterance_ids} />
+          {target && <button className={styles.primaryButton} onClick={() => onSelect(target)}>관련 편집 화면 열기</button>}
+          <details className={styles.details}>
+            <summary>기술 정보</summary>
+            <div className={styles.technicalList}>
+              {selectedGroup.items.map((item) => (
+                <div key={item.review_id}>
+                  <code>{item.review_id}</code>
+                  <span>{item.message}</span>
+                </div>
+              ))}
+            </div>
+          </details>
+        </section>
+      </div>
+    );
+  }
+  const singleStepParts = draft.draft_parts.filter((part) => part.steps.length === 1);
+  const missingImages = draft.draft_parts.filter((part) => !part.thumbnail);
+  return (
+    <div className={styles.editorStack}>
+      <SectionTitle title="자동 검토 요약" description="추가 결제 없이 구조·근거·이미지 상태를 자동으로 모아 보여줘요. 내용의 최종 판단은 운영자가 확인합니다." />
+      <section className={styles.editorCard}>
+        <div className={styles.metricGrid}>
+          <div><strong>{unresolved.filter((group) => group.severity === "blocking").length}</strong><span>필수 확인 묶음</span></div>
+          <div><strong>{unresolved.filter((group) => group.severity === "warning").length}</strong><span>주의 묶음</span></div>
+          <div><strong>{draft.unassigned_phases.filter((item) => !item.excluded_reason?.trim()).length}</strong><span>미해결 작업</span></div>
+        </div>
+      </section>
+      <section className={styles.autoReviewGrid}>
+        <button className={styles.autoReviewCard} onClick={() => singleStepParts[0] && onSelect({ kind: "part", partId: singleStepParts[0].part_id })} disabled={!singleStepParts.length}>
+          <strong>한 STEP PART {singleStepParts.length}개</strong>
+          <span>같은 작업 흐름인지 확인한 뒤 필요한 경우에만 병합하세요.</span>
+        </button>
+        <button className={styles.autoReviewCard} onClick={() => missingImages[0] && onSelect({ kind: "part", partId: missingImages[0].part_id })} disabled={!missingImages.length}>
+          <strong>대표 이미지 미선택 {missingImages.length}개</strong>
+          <span>PART별 영상 장면 후보에서 대표 이미지를 선택하세요.</span>
+        </button>
+      </section>
+      <p className={styles.helperText}>오른쪽 검토 필요 탭의 항목을 누르면 원인과 해야 할 일을 한국어로 확인할 수 있어요.</p>
+    </div>
+  );
 }
 
 function ScriptSummary({ draft }: { draft: ReviewDraft }) {
@@ -477,16 +689,16 @@ function MissingEditor() {
   return <div className={styles.missingEditor}><strong>선택한 항목을 찾을 수 없습니다.</strong><p>왼쪽 메뉴에서 다른 항목을 선택해주세요.</p></div>;
 }
 
-export function EditorPanel({ draft, selection, mutate, replace, onSelect, onEvidenceMode }: EditorPanelProps) {
+export function EditorPanel({ draft, selection, mutate, replace, onSelect, onEvidenceMode, screenshotCandidates, screenshotLoading, screenshotError, onSelectScreenshot }: EditorPanelProps) {
   return (
     <main className={styles.centerPanel}>
       <div className={styles.centerScroll}>
         {selection.kind === "video" && <VideoDetailEditor draft={draft} mutate={mutate} />}
-        {selection.kind === "part" && <PartEditor draft={draft} partId={selection.partId} mutate={mutate} replace={replace} onSelect={onSelect} />}
+        {selection.kind === "part" && <PartEditor draft={draft} partId={selection.partId} mutate={mutate} replace={replace} onSelect={onSelect} screenshotCandidates={screenshotCandidates} screenshotLoading={screenshotLoading} screenshotError={screenshotError} onSelectScreenshot={onSelectScreenshot} />}
         {selection.kind === "step" && <StepEditor draft={draft} partId={selection.partId} stepId={selection.stepId} mutate={mutate} replace={replace} onSelect={onSelect} onEvidenceMode={onEvidenceMode} />}
         {selection.kind === "phase" && <PhaseEditor draft={draft} phaseId={selection.phaseId} />}
         {selection.kind === "unassigned" && <UnassignedEditor key={selection.phaseId} draft={draft} phaseId={selection.phaseId} replace={replace} onSelect={onSelect} />}
-        {selection.kind === "review" && <ReviewSummary draft={draft} />}
+        {selection.kind === "review" && <ReviewSummary draft={draft} reviewId={selection.reviewId} onSelect={onSelect} />}
         {selection.kind === "script" && <ScriptSummary draft={draft} />}
       </div>
     </main>

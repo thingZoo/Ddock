@@ -39,6 +39,8 @@ Generation CLI의 기본 artifact는 review draft입니다. Published artifact�
 
 `source`, `video_detail`, `script_chapters`, `script`, `curation_generation`은 published contract와 같은 provenance와 generation evidence를 보존합니다. `script[].text`는 preprocessing provenance이며 Admin curation이 임의로 교정하지 않습니다.
 
+Collector-backed source metadata는 optional입니다. `description_raw`와 `creator_chapters`를 포함한 source fact를 AI가 생성한 `video_detail.recommendation`, `tools`, `tags`와 구분하며, creator chapters를 `script_chapters`로 덮어쓰지 않습니다.
+
 ## Draft PART
 
 `draft_parts[]`는 published PART 구조를 재사용하고 `review_reasons`를 추가합니다.

@@ -146,7 +146,7 @@ export function MoreSheet({
                       loader={
                         /^https?:\/\//.test(p.thumbnail) ? ({ src }) => src : undefined
                       }
-                      unoptimized={/^https?:\/\//.test(p.thumbnail)}
+                      unoptimized={/^https?:\/\//.test(p.thumbnail) || p.thumbnail.startsWith("/api/content-assets/")}
                       className="object-cover"
                     />
                     <span className="t-2xs-medium absolute bottom-1 left-1 rounded-chip bg-black/70 px-1.5 py-0.5 text-white">

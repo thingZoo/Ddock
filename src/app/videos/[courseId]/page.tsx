@@ -1,13 +1,7 @@
 import { notFound } from "next/navigation";
 import { VideoDetail } from "@/components/VideoDetail";
-import {
-  getAllUserCourses,
-  getUserCourseById,
-} from "@/lib/published-content/resolver";
-
-export function generateStaticParams() {
-  return getAllUserCourses().map((course) => ({ courseId: course.id }));
-}
+import { userCourse } from "@/lib/publication/user-content";
+export const dynamic="force-dynamic";
 
 export default async function VideoDetailPage({
   params,
@@ -15,7 +9,7 @@ export default async function VideoDetailPage({
   params: Promise<{ courseId: string }>;
 }) {
   const { courseId } = await params;
-  const course = getUserCourseById(courseId);
+  const course = await userCourse(courseId);
   if (!course) notFound();
   return <VideoDetail course={course} />;
 }

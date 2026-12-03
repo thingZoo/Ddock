@@ -12,6 +12,8 @@ import {
   videoListItems,
   type ExploreTab,
   type VideoChip,
+  type ExploreSection,
+  type VideoListItem,
 } from "@/data/ddockExplore";
 import styles from './Explore.module.css';
 
@@ -19,13 +21,15 @@ const searchIcon = "/ddock/icons/search-line.svg";
 const chevron = "/ddock/icons/chevron.svg";
 
 interface ExploreProps {
+  catalogSections?: ExploreSection[];
+  catalogVideos?: VideoListItem[];
   onVideoSelect?: (videoId: string) => void;
   /** 주면 상단 탭을 바깥(URL)에서 잡아요. 안 주면 안에서 알아서 들고 있습니다. */
   tab?: ExploreTab;
   onTabChange?: (tab: ExploreTab) => void;
 }
 
-export function Explore({ onVideoSelect, tab: tabProp, onTabChange }: ExploreProps) {
+export function Explore({ onVideoSelect, tab: tabProp, onTabChange, catalogSections=exploreSections, catalogVideos=videoListItems }: ExploreProps) {
   const [innerTab, setInnerTab] = useState<ExploreTab>('ALL');
   const tab = tabProp ?? innerTab;
   const setTab = onTabChange ?? setInnerTab;
@@ -39,8 +43,8 @@ export function Explore({ onVideoSelect, tab: tabProp, onTabChange }: ExplorePro
   const keyword = query.trim().toLowerCase();
 
   const sections = useMemo(() => {
-    if (!keyword) return exploreSections;
-    return exploreSections
+    if (!keyword) return catalogSections;
+    return catalogSections
       .map((section) => {
         const sectionHit = section.title.toLowerCase().includes(keyword);
         const videos = section.videos.filter(
@@ -52,10 +56,10 @@ export function Explore({ onVideoSelect, tab: tabProp, onTabChange }: ExplorePro
         return { ...section, videos };
       })
       .filter((section) => section.videos.length > 0);
-  }, [keyword]);
+  }, [keyword,catalogSections]);
 
   const listVideos = useMemo(() => {
-    return videoListItems.filter((video) => {
+    return catalogVideos.filter((video) => {
       const chipHit = chip === '전체' || video.category === chip;
       const searchHit =
         !keyword ||
@@ -63,7 +67,7 @@ export function Explore({ onVideoSelect, tab: tabProp, onTabChange }: ExplorePro
         video.channelName.toLowerCase().includes(keyword);
       return chipHit && searchHit;
     });
-  }, [chip, keyword]);
+  }, [chip, keyword,catalogVideos]);
 
   const isVideoTab = tab === '동영상';
 

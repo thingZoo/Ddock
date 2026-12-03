@@ -47,17 +47,17 @@ export function VideoCardLarge({ video, onSelect, onMenuClick }: VideoCardLargeP
 
         <div className={styles.action}>
           <div className={styles.channel}>
-            <img className={styles.avatar} src={video.channelAvatar} alt="" />
+            {video.channelAvatar ? <img className={styles.avatar} src={video.channelAvatar} alt="" /> : <span className={styles.avatar} aria-hidden="true">{video.channelName.slice(0,1)}</span>}
             <span className={styles.channelName}>{video.channelName}</span>
           </div>
-          <span className={styles.tag}>
+          {video.likeCount && <span className={styles.tag}>
             <img className={styles.tagIcon} src={likeIcon} alt="" />
             {video.likeCount}
-          </span>
-          <span className={styles.tag}>
+          </span>}
+          {video.viewCount && <span className={styles.tag}>
             <img className={styles.tagIcon} src={eyeIcon} alt="" />
             {video.viewCount}
-          </span>
+          </span>}
         </div>
       </div>
     </article>

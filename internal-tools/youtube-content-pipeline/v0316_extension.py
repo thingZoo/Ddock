@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import sys
 import warnings
 from functools import wraps
@@ -23,6 +24,26 @@ from runtime_generation_metrics import (
 
 EXTENSION_VERSION = "v0.3.16-semantic-content-chapters"
 BASELINE_PATCH_VERSION = "v0.3.15.1"
+
+
+def preserve_source_metadata(
+    result: dict[str, Any],
+    source_data: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Carry collector facts through preprocessing without rewriting them."""
+    if not isinstance(result, dict) or not isinstance(source_data, dict):
+        return result
+    metadata = source_data.get("metadata")
+    if not isinstance(metadata, dict):
+        metadata = source_data.get("source_metadata")
+    if isinstance(metadata, dict) and metadata:
+        result["source_metadata"] = copy.deepcopy(metadata)
+    creator_chapters = source_data.get("creator_chapters")
+    if isinstance(creator_chapters, list):
+        result["creator_chapters"] = copy.deepcopy(creator_chapters)
+    if source_data.get("source_url") and not result.get("source_url"):
+        result["source_url"] = source_data["source_url"]
+    return result
 
 
 def _install_generation_instrumentation(core: Any) -> None:
@@ -263,6 +284,7 @@ def apply(core: Any) -> Any:
                 model_name=kwargs.get("translation_local_model"),
                 allow_semantic_generation=True,
             )
+        extended = preserve_source_metadata(extended, source_data)
         if extended is result:
             return result
         return ensure_runtime_generation_metrics(
@@ -280,6 +302,7 @@ def apply(core: Any) -> Any:
             core=core,
             allow_semantic_generation=False,
         )
+        extended = preserve_source_metadata(extended, source_data)
         if extended is result:
             return result
         return ensure_runtime_generation_metrics(extended)
@@ -294,6 +317,7 @@ def apply(core: Any) -> Any:
             core=core,
             allow_semantic_generation=False,
         )
+        extended = preserve_source_metadata(extended, draft)
         if extended is result:
             return result
         return ensure_runtime_generation_metrics(extended)
