@@ -101,17 +101,18 @@ export async function requestYoutubeDraft(
   youtubeApiKey: string,
   onProgress: (manifest: YoutubeDraftManifest) => void,
   onStarted?: () => void,
+  options?: { reusePrevious?: boolean },
 ): Promise<ReviewDraft> {
   if (!parseYoutubeVideoId(sourceUrl)) {
     throw new Error("지원하는 YouTube 링크를 입력해 주세요.");
   }
-  if (!isPlausibleYoutubeApiKey(youtubeApiKey)) {
+  if (!options?.reusePrevious && !isPlausibleYoutubeApiKey(youtubeApiKey)) {
     throw new Error("올바른 YouTube Data API 키를 입력해 주세요.");
   }
   const started = await fetch("/api/admin/youtube-draft", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ url: sourceUrl.trim(), api_key: youtubeApiKey.trim() }),
+    body: JSON.stringify({ url: sourceUrl.trim(), api_key: options?.reusePrevious ? undefined : youtubeApiKey.trim(), reuse_previous: options?.reusePrevious === true }),
   });
   if (!started.ok) throw await responseError(started, "YouTube 초안 작업을 시작하지 못했어요.");
   const job = (await started.json()) as YoutubeDraftStartResponse;

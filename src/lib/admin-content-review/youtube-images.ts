@@ -28,9 +28,9 @@ async function responseError(response: Response, fallback: string) {
   return new Error(payload?.error || fallback);
 }
 
-export async function loadScreenshotCandidates(videoId: string) {
+export async function loadScreenshotCandidates(videoId: string, endpoint = "/api/admin/youtube-draft/images") {
   const response = await fetch(
-    `/api/admin/youtube-draft/images?video_id=${encodeURIComponent(videoId)}`,
+    `${endpoint}?video_id=${encodeURIComponent(videoId)}`,
     { cache: "no-store" },
   );
   if (!response.ok) throw await responseError(response, "이미지 후보를 불러오지 못했습니다.");
@@ -41,8 +41,9 @@ export async function selectScreenshotCandidate(
   set: ScreenshotCandidateSet,
   partId: string,
   candidate: ScreenshotCandidate,
+  endpoint = "/api/admin/youtube-draft/images",
 ) {
-  const response = await fetch("/api/admin/youtube-draft/images", {
+  const response = await fetch(endpoint, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({

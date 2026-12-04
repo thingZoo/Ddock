@@ -145,6 +145,15 @@ export interface ReviewQueueItem {
   message: string;
 }
 
+/** Human decisions stay in the private review; published content omits them. */
+export interface ReviewResolution {
+  review_id: string;
+  note: string;
+  resolved_at: string;
+  context: string;
+  revoked_at?: string;
+}
+
 export interface ScriptRow {
   utterance_id: string;
   start_seconds: number;
@@ -250,6 +259,7 @@ export interface ReviewDraft {
   action_phases: ActionPhase[];
   unassigned_phases: UnassignedPhase[];
   review_queue: ReviewQueueItem[];
+  review_resolutions?: ReviewResolution[];
   curation_generation: CurationGeneration;
 }
 
@@ -274,6 +284,8 @@ export type EditorSelection =
 
 export type EvidenceMode =
   | { kind: "step"; partId: string; stepId: string }
+  | { kind: "action_line"; partId: string; stepId: string; index: number }
+  | { kind: "tool"; index: number }
   | { kind: "learn_more"; partId: string; stepId: string; index: number }
   | { kind: "prompt"; partId: string; stepId: string }
   | { kind: "warning"; partId: string; stepId: string }
@@ -288,6 +300,8 @@ export interface ValidationIssue {
   stepId?: string;
   phaseId?: string;
   utteranceIds?: string[];
+  lineIndex?: number;
+  toolIndex?: number;
 }
 
 export interface ValidationReport {

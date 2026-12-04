@@ -11,6 +11,7 @@ from unittest.mock import patch
 from ddock_admin_skill_generator import (
     AdminSkillInputError,
     AdminSkillResponseError,
+    SuccessfulStageCache,
     PROMPT_PATH,
     build_pass_2_action_map,
     build_pass_2_payload,
@@ -335,7 +336,7 @@ class AdminSkillGeneratorTests(unittest.TestCase):
         self.assertIn("Korean `해요체`", prompt)
         self.assertIn("`무엇을 → 어디서 → 어떻게`", prompt)
         self.assertIn("Avoid report-style `~합니다`", prompt)
-        self.assertIn("Prompt text remains an exact source", prompt)
+        self.assertIn("Every quoted instruction remains an exact source", prompt)
         self.assertIn("substring. It also never rewrites Script provenance", prompt)
         self.assertIn("never rewrites Script provenance", prompt)
 
@@ -1613,6 +1614,63 @@ class AdminSkillGeneratorTests(unittest.TestCase):
         self.assertEqual(generator.calls, 3)
         self.assertEqual(generator.max_tokens[0], 2000)
         self.assertEqual(validate_ddock_content_review(review)["errors"], [])
+
+    def test_truncated_composition_enters_one_repair_without_accepting_partial_json(self) -> None:
+        for malformed in ('{"parts":[{"title":"unfinished', '{"parts": invalid}'):
+            replies = [json.dumps(model_responses()[0]), malformed,
+                       json.dumps(model_responses()[1]), json.dumps(model_responses()[2])]
+            passes = []
+            def generator(_model, _system, user, _tokens):
+                passes.append(json.loads(user)["pass"])
+                return replies.pop(0)
+            original = preprocessing_fixture()
+            before = json.dumps(original, sort_keys=True)
+            review = generate_admin_skill_review(original, generator=generator)
+            self.assertEqual(passes.count("PASS_2_TARGETED_REPAIR"), 1)
+            self.assertEqual(validate_ddock_content_review(review)["errors"], [])
+            self.assertEqual(json.dumps(original, sort_keys=True), before)
+        replies = [json.dumps(model_responses()[0]), '{"parts":[', '{"parts":[']
+        calls = []
+        def fail_twice(_model, _system, user, _tokens):
+            calls.append(json.loads(user)["pass"])
+            return replies.pop(0)
+        with self.assertRaisesRegex(AdminSkillResponseError, "pass_2_composition_repair:truncated_json"):
+            generate_admin_skill_review(preprocessing_fixture(), generator=fail_twice)
+        self.assertEqual(calls.count("PASS_2_TARGETED_REPAIR"), 1)
+        self.assertNotIn("PASS_3_PER_PART_STEP_GENERATION", calls)
+
+    def test_successful_cache_requires_same_source_model_prompt_and_payload(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw = root / "03_generation"
+            raw.mkdir()
+            source = preprocessing_fixture()
+            (root / "run_manifest.json").write_text(json.dumps({"model": "fixture-model"}))
+            (root / "02_preprocessed.json").write_text(json.dumps(source))
+            record = {"input": {"pass": "classification"}, "system_prompt": "same-prompt",
+                      "parsed_output": {"ok": True}, "raw_output": '{"ok":true}'}
+            (raw / "pass_1_001.json").write_text(json.dumps(record))
+            malformed = {**record, "raw_output": '{"ok":'}
+            (raw / "pass_2_001.json").write_text(json.dumps(malformed))
+            calls = []
+            def live(*args):
+                calls.append(args)
+                return '{"live":true}'
+            cache = SuccessfulStageCache(live, raw, source, "fixture-model")
+            self.assertEqual(cache("fixture-model", "same-prompt", '{"pass":"classification"}', 2000), '{"ok":true}')
+            self.assertEqual(cache.reused, 1)
+            self.assertEqual(calls, [])
+            self.assertEqual(cache("fixture-model", "same-prompt", '{"pass":"classification"}', 2000), '{"live":true}')
+            for model, prompt, payload in [("different", "same-prompt", {"pass":"classification"}),
+                                          ("fixture-model", "changed", {"pass":"classification"}),
+                                          ("fixture-model", "same-prompt", {"pass":"changed"})]:
+                cache = SuccessfulStageCache(live, raw, source, "fixture-model")
+                self.assertEqual(cache(model, prompt, json.dumps(payload), 2000), '{"live":true}')
+                self.assertEqual(cache.reused, 0)
+            changed = preprocessing_fixture()
+            changed["normalized_utterances"][0]["normalized_text"] += " changed"
+            cache = SuccessfulStageCache(live, raw, changed, "fixture-model")
+            self.assertEqual(cache("fixture-model", "same-prompt", '{"pass":"classification"}', 2000), '{"live":true}')
 
     def test_pass_2_deterministic_failure_gets_one_targeted_repair(self) -> None:
         bad_composition = model_responses()[1]

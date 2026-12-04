@@ -37,7 +37,7 @@ from ddock_content_curation import (
     hash_preprocessed_result,
     parse_video_detail_response,
 )
-from ddock_content_validator import validate_ddock_content_review
+from ddock_content_validator import validate_ddock_content_review, prompt_is_source_backed
 from screenshot_output import atomic_write_json
 
 
@@ -56,7 +56,7 @@ VIDEO_DETAIL_TAG_TOKEN = re.compile(
     r"[A-Za-z][A-Za-z0-9.+#/_-]*|[가-힣]{2,}|\d+(?:\.\d+)?"
 )
 PROMPT_CUE = re.compile(
-    r"프롬프트|prompt|명령어|command|라고\s*요청|요청을|요청해|입력해|입력하",
+    r"프롬프트|prompt|명령어|command|라고\s*(?:요청|말|지시)|요청을|요청해|입력해|입력하|예를\s*들어\s*['\"“‘]",
     re.IGNORECASE,
 )
 PART_CONTEXT_RADIUS = 6
@@ -736,6 +736,12 @@ def build_pass_2_payload(
         "pass": "PASS_2_ORDERED_ACTION_SEGMENTATION",
         "mode": mode,
         "role": "ORDERED ACTION SEQUENCE → WORKFLOW BOUNDARY DETECTION",
+        "output_constraints": [
+            "Return one complete JSON object only with workflow_boundaries, auxiliary_actions and excluded_actions.",
+            "Each boundary has start_action_key, title, action_objective, done_state and primary_tool_or_surface; keep text concise.",
+            "Do not enumerate workflow member lists. Python assigns contiguous core actions between boundaries.",
+            "Only genuinely auxiliary or excluded actions belong in those arrays. Keep each reason brief and use each action key at most once.",
+        ],
         "scale_context": {
             "duration_seconds": prepared["duration_seconds"],
             "seed_action_count": sum(
@@ -1671,10 +1677,12 @@ def _exact_prompt(
         [str(item) for item in value.get("source_utterance_ids") or [] if str(item) in allowed_ids],
         rows,
     )
-    text = re.sub(r"\s+", " ", str(value.get("text") or "")).strip()
+    raw_text = str(value.get("text") or "").strip()
     source_text = "\n".join(str(rows[item]["text"]) for item in ids)
+    flat_text = re.sub(r"\s+", " ", raw_text)
     normalized_source = re.sub(r"\s+", " ", source_text)
-    if not ids or not text or text not in normalized_source or not PROMPT_CUE.search(source_text):
+    text = flat_text if flat_text in normalized_source else "\n".join(re.sub(r"\s+", " ", line).strip() for line in raw_text.splitlines() if line.strip())
+    if not ids or not prompt_is_source_backed(text, source_text) or not PROMPT_CUE.search(source_text):
         return None, "prompt_removed:not_verbatim_or_missing_cue"
     return {
         "text": text,
@@ -2450,6 +2458,44 @@ class ResumeReplayGenerator:
         raise AdminSkillInputError(f"resume:unexpected_model_pass:{pass_name or 'missing'}")
 
 
+class SuccessfulStageCache:
+    """Replay complete raw responses only for the same source/model/prompt/input."""
+    def __init__(self, live: Generator, root: Path | None, result: dict[str, Any], model: str) -> None:
+        self.live = live
+        self.model = model
+        self.records: list[dict[str, Any]] = []
+        self.reused = 0
+        self.used: set[int] = set()
+        if root is None:
+            return
+        try:
+            manifest = _load_json(root.parent / "run_manifest.json")
+            prior = _load_json(root.parent / "02_preprocessed.json")
+            if manifest.get("model") != model or hash_preprocessed_result(prior) != hash_preprocessed_result(result):
+                return
+            for file in sorted(root.glob("*.json")):
+                record = _load_json(file)
+                if isinstance(record.get("parsed_output"), dict) and isinstance(record.get("raw_output"), str):
+                    try:
+                        if _strict_json(record["raw_output"], "checkpoint") == record["parsed_output"]:
+                            self.records.append(record)
+                    except AdminSkillResponseError:
+                        continue
+        except (OSError, ValueError, TypeError):
+            self.records = []
+
+    def __call__(self, model: str, system: str, user: str, max_tokens: int) -> str:
+        payload = json.loads(user)
+        if model != self.model:
+            return self.live(model, system, user, max_tokens)
+        for index, record in enumerate(self.records):
+            if index not in self.used and record.get("system_prompt") == system and record.get("input") == payload:
+                self.used.add(index)
+                self.reused += 1
+                return record["raw_output"]
+        return self.live(model, system, user, max_tokens)
+
+
 def generate_admin_skill_review(
     result: dict[str, Any],
     source_data: dict[str, Any] | None = None,
@@ -2458,6 +2504,7 @@ def generate_admin_skill_review(
     generator: Generator | None = None,
     model_name: str | None = None,
     progress: ProgressCallback | None = None,
+    resume_from: Path | None = None,
 ) -> dict[str, Any]:
     result = validate_preprocessed_input(result)
     before = hash_preprocessed_result(result)
@@ -2495,6 +2542,9 @@ def generate_admin_skill_review(
         loader(model)
         timing["model_load_seconds"] = time.perf_counter() - load_started
     resolved_generator, generation_mode = _resolved_generator(core, generator)
+    stage_cache = SuccessfulStageCache(resolved_generator, resume_from, result, model)
+    resolved_generator = stage_cache
+
 
     emit("classifying", utterance_count=len(script))
     classification_payload = {
@@ -2546,20 +2596,21 @@ def generate_admin_skill_review(
         "mode": mode,
         "duration_seconds": prepared["duration_seconds"],
     }
-    composition_raw, composition_seconds, _ = _invoke(
-        resolved_generator,
-        recorder,
-        model_name=model,
-        stage="pass_2_composition",
-        system_prompt=prompt,
-        payload=composition_payload,
-        max_tokens=7000,
-    )
-    timing["part_composition_seconds"] = composition_seconds
+    composition_raw: dict[str, Any] = {}
     composition_repair_count = 0
     plans: list[dict[str, Any]] = []
     composition_warnings: list[str] = []
     try:
+        composition_raw, composition_seconds, _ = _invoke(
+            resolved_generator,
+            recorder,
+            model_name=model,
+            stage="pass_2_composition",
+            system_prompt=prompt,
+            payload=composition_payload,
+            max_tokens=7000,
+        )
+        timing["part_composition_seconds"] = composition_seconds
         plans, composition_warnings = parse_composition_response(
             composition_raw,
             classifications,
@@ -2661,7 +2712,10 @@ def generate_admin_skill_review(
                 ],
             },
             "repair_constraints": [
-                "Return the PASS 2 ordered-boundary schema only.",
+                "Return the PASS 2 ordered-boundary schema only; finish the complete JSON object.",
+                "Keep every field concise. Do not repeat long reasons across actions or enumerate core workflow members.",
+                "Only genuinely auxiliary or excluded actions belong in those arrays; all remaining actions stay core members assigned by Python.",
+                "Each action key may appear at most once across boundary, auxiliary, and excluded decisions. Never invent keys or source claims.",
                 "Reference only action_key values present in ordered_actions; never output source utterance IDs.",
                 "Context text is read-only evidence and cannot be classified or selected.",
                 "Return only start_action_key boundaries for independently completable workflows; never return member lists.",
@@ -2958,7 +3012,9 @@ def generate_admin_skill_review(
             + len(plans)
             + step_repair_count
             + video_detail_calls
+            - stage_cache.reused
         ),
+        "reused_model_calls": stage_cache.reused,
         "model_generation_seconds": model_seconds,
         "total_runtime_seconds": total_runtime,
         "created_at": _utc_now(),

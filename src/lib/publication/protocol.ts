@@ -1,5 +1,5 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import type { PublishedContent } from "../admin-content-review/types";
+import type { PublishedContent, ValidationIssue } from "../admin-content-review/types";
 
 export type Asset = {
   id: string;
@@ -30,6 +30,7 @@ export class PublicationError extends Error {
   constructor(
     message: string,
     public status = 400,
+    public issues?: ValidationIssue[],
   ) {
     super(message);
   }
@@ -142,6 +143,7 @@ export async function limitedBody(request: Request, max = 3 * 1024 * 1024) {
 export function errorResponse(error: unknown) {
   return Response.json(
     {
+      ...(error instanceof PublicationError && error.issues ? { issues: error.issues } : {}),
       error:
         error instanceof PublicationError
           ? error.message
