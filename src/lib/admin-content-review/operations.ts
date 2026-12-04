@@ -524,10 +524,36 @@ export function toggleEvidence(
   utteranceId: string,
 ): ReviewDraft {
   const next = cloneDraft(draft);
+  const row = next.script.find((value) => value.utterance_id === utteranceId);
+  if (!row) return next;
+  if (mode.kind === "tool") {
+    const tool = next.video_detail.tools[mode.index];
+    if (tool) {
+      tool.evidence = tool.evidence.some((item) => item.utterance_id === utteranceId)
+        ? tool.evidence.filter((item) => item.utterance_id !== utteranceId)
+        : [...tool.evidence, rowEvidence(row)].sort((a, b) => a.start_seconds - b.start_seconds);
+    }
+    return next;
+  }
   const part = next.draft_parts.find((value) => value.part_id === mode.partId);
   const step = part?.steps.find((value) => value.step_id === mode.stepId);
-  const row = next.script.find((value) => value.utterance_id === utteranceId);
   if (!part || !step || !row) return next;
+  if (mode.kind === "action_line") {
+    const line = step.action_lines[mode.index];
+    if (!line) return next;
+    const selected = line.source_utterance_ids.includes(utteranceId);
+    line.source_utterance_ids = orderedIds(next, selected
+      ? line.source_utterance_ids.filter((id) => id !== utteranceId)
+      : [...line.source_utterance_ids, utteranceId]);
+    if (!selected) {
+      step.source_utterance_ids = orderedIds(next, [...step.source_utterance_ids, utteranceId]);
+      step.evidence = evidenceFor(next, step.source_utterance_ids);
+      step.playback_start_seconds = step.evidence[0]?.start_seconds ?? 0;
+      step.playback_end_seconds = step.evidence.at(-1)?.end_seconds ?? 0;
+      addStepEvidenceToPart(next, part, step);
+    }
+    return syncDerivedFields(next);
+  }
   const current =
     mode.kind === "step"
       ? step.evidence
@@ -559,6 +585,14 @@ export function toggleEvidence(
     }
   } else if (mode.kind === "prompt" && step.prompt) {
     step.prompt.evidence = updated;
+    if (!exists) {
+      step.source_utterance_ids = orderedIds(next, [...step.source_utterance_ids, utteranceId]);
+      step.evidence = evidenceFor(next, step.source_utterance_ids);
+      step.playback_start_seconds = step.evidence[0]?.start_seconds ?? 0;
+      step.playback_end_seconds = step.evidence.at(-1)?.end_seconds ?? 0;
+      addStepEvidenceToPart(next, part, step);
+      return syncDerivedFields(next);
+    }
   } else if (mode.kind === "warning" && step.warning) {
     step.warning.evidence = updated;
   } else if (mode.kind === "learn_more") {

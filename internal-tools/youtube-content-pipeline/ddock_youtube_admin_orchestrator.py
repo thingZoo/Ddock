@@ -7,6 +7,7 @@ import re
 import sys
 import time
 import traceback
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
@@ -24,6 +25,8 @@ from youtube_acquisition_runtime import (
     extract_video_id,
     preprocessing_eligible,
 )
+from translation_transport_guard import translation_transport_guard
+from preprocessing_checkpoints import checkpoint_key, json_sha, load_checkpoint, write_checkpoint
 
 
 RUN_SCHEMA_VERSION = "ddock_youtube_admin_run_v0.1"
@@ -223,22 +226,30 @@ def _default_collector(
 def _default_preprocessor(
     collection: dict[str, Any],
     model: str,
-    progress: Callable[[str], None],
+    progress: Callable[[Any], None],
+    diagnostics_dir: Optional[Path] = None,
+    resume_directory: Optional[Path] = None,
 ) -> dict[str, Any]:
     core = _load_preprocessing_core()
     needs_translation = bool(core.translation_required_for_source(collection))
 
     def preprocessing_progress(event: dict[str, Any]) -> None:
-        progress(str(event.get("stage") or "PREPROCESSING"))
+        progress(event)
 
-    return core.build_preprocessing_draft(
-        collection,
-        chapter_index=0,
-        translate_foreign_to_korean=needs_translation,
-        translation_local_model=model,
-        translation_scope="whole_video",
-        progress_callback=preprocessing_progress,
-    )
+    try:
+        namespace = json_sha(checkpoint_key(collection, model))
+    except (OSError, ValueError, TypeError):
+        namespace = ""
+    guard = translation_transport_guard(core, diagnostics_dir, resume_dir=(resume_directory / "02_translation_transport") if resume_directory else None, cache_namespace=namespace) if needs_translation else nullcontext()
+    with guard:
+        return core.build_preprocessing_draft(
+            collection,
+            chapter_index=0,
+            translate_foreign_to_korean=needs_translation,
+            translation_local_model=model,
+            translation_scope="whole_video",
+            progress_callback=preprocessing_progress,
+        )
 
 
 def _default_generator(
@@ -246,6 +257,7 @@ def _default_generator(
     collection: dict[str, Any],
     model: str,
     progress: Callable[[str, dict[str, Any]], None],
+    resume_from: Path | None = None,
 ) -> dict[str, Any]:
     core = _load_preprocessing_core()
     return generate_admin_skill_review(
@@ -254,6 +266,7 @@ def _default_generator(
         core=core,
         model_name=model,
         progress=progress,
+        resume_from=resume_from,
     )
 
 
@@ -277,6 +290,7 @@ def run_youtube_to_admin_draft(
     preprocessor: Preprocessor | None = None,
     generator: ReviewGenerator | None = None,
     screenshot_generator: ScreenshotGenerator | None = None,
+    resume_from: Path | str | None = None,
 ) -> dict[str, Any]:
     """Connect the accepted collector, preprocessor and local generator without merging them."""
     video_id = validate_youtube_url(source_url)
@@ -292,17 +306,29 @@ def run_youtube_to_admin_draft(
     state.artifact("log", log_path)
 
     try:
-        if not str(youtube_api_key or "").strip():
+        previous = Path(resume_from).resolve() if resume_from else None
+        if previous and (previous.parent != directory.parent or previous == directory):
+            raise OrchestrationError("COLLECTING", "invalid_resume_directory", "같은 영상의 이전 작업만 이어갈 수 있습니다.")
+        if not previous and not str(youtube_api_key or "").strip():
             raise OrchestrationError(
                 "COLLECTING",
                 "youtube_api_key_missing",
                 "YOUTUBE_DATA_API_KEY가 필요합니다.",
             )
-        state.manifest["source_acquisition_network_used"] = True
+        state.manifest["source_acquisition_network_used"] = previous is None
         state.stage("COLLECTING")
         collect_fn = collector or _default_collector
         try:
-            collection = collect_fn(source_url, youtube_api_key, lambda _event: state.write())
+            if previous:
+                prior_manifest = json.loads((previous / "run_manifest.json").read_text())
+                if prior_manifest.get("status") not in {"FAILED", "COMPLETED", "COMPLETED_WITH_REVIEW"}:
+                    raise ValueError("진행 중인 작업은 완료되거나 중단된 뒤 이어갈 수 있습니다.")
+                collection = json.loads((previous / "01_collection.json").read_text())
+                if (collection.get("metadata") or {}).get("video_id") != video_id:
+                    raise ValueError("저장된 원본의 영상 ID가 다릅니다.")
+                state.manifest["resumed_from_run"] = previous.name
+            else:
+                collection = collect_fn(source_url, youtube_api_key, lambda _event: state.write())
         except Exception as exc:
             raise OrchestrationError(
                 "COLLECTING", "source_acquisition_failed", str(exc)
@@ -320,16 +346,47 @@ def run_youtube_to_admin_draft(
 
         state.manifest["stages"]["preprocessing"] = "running"
         state.stage("PREPROCESSING")
-        preprocess_fn = preprocessor or _default_preprocessor
         try:
-            preprocessed = preprocess_fn(collection, model_name, lambda _stage: state.write())
+            key = checkpoint_key(collection, model_name)
+            write_checkpoint(directory, key)
+        except (OSError, ValueError, TypeError):
+            key = None
+            state.manifest["checkpoint_warning"] = "재사용 검증 정보를 저장하지 못해 기존 정밀 처리로 진행합니다."
+        cached = load_checkpoint(previous, key) if previous and key is not None else None
+        def preprocessing_progress(event: Any) -> None:
+            details = event if isinstance(event, dict) else {"stage": str(event)}
+            previous = state.manifest.get("preprocessing_progress") or {}
+            state.manifest["preprocessing_progress"] = {**previous, **{key: details[key] for key in ("event", "stage", "batch_index", "total_batches", "completed_steps", "total_steps", "target_row_count") if key in details}}
+            state.write()
+        try:
+            if cached is not None:
+                preprocessed = cached
+                state.manifest["preprocessing_cache_hit"] = True
+                preprocessing_progress({"stage": "저장된 정밀 전처리 결과 재사용"})
+            elif preprocessor is None:
+                preprocessed = _default_preprocessor(collection, model_name, preprocessing_progress, directory / "02_translation_transport", previous)
+            else:
+                preprocessed = preprocessor(collection, model_name, preprocessing_progress)
             preprocessed = validate_preprocessed_input(preprocessed)
         except Exception as exc:
             raise OrchestrationError(
                 "PREPROCESSING", "preprocessing_failed", str(exc)
             ) from exc
+        finally:
+            transport_summary = directory / "02_translation_transport" / "summary.json"
+            if transport_summary.exists():
+                try:
+                    details = json.loads(transport_summary.read_text(encoding="utf-8"))
+                    state.manifest["preprocessing_model_calls"] = int(details.get("generation_calls") or 0)
+                    state.manifest["model_calls"] = state.manifest["preprocessing_model_calls"]
+                    state.artifact("translation_transport", transport_summary)
+                except (OSError, ValueError, TypeError):
+                    pass
         preprocessing_path = directory / "02_preprocessed.json"
         atomic_write_json(preprocessing_path, preprocessed)
+        if key is not None:
+            try: write_checkpoint(directory, key, completed=True)
+            except OSError: state.manifest["checkpoint_warning"] = "전처리 결과는 보존했지만 재사용 검증 정보를 저장하지 못했습니다."
         state.artifact("preprocessed", preprocessing_path)
         state.manifest["preprocessing_utterance_count"] = len(
             preprocessed.get("normalized_utterances") or []
@@ -340,6 +397,8 @@ def run_youtube_to_admin_draft(
             )
             or 0
         )
+        if cached is not None:
+            preprocessing_model_calls = 0
         state.manifest["preprocessing_model_calls"] = preprocessing_model_calls
         state.manifest["stages"]["preprocessing"] = "completed"
 
@@ -364,6 +423,7 @@ def run_youtube_to_admin_draft(
                 collection,
                 model_name,
                 generation_progress,
+                **({"resume_from": previous / "03_generation"} if generator is None and previous is not None and cached is not None else {}),
             )
         except Exception as exc:
             raise OrchestrationError(
@@ -494,6 +554,7 @@ def main() -> int:
     parser.add_argument("--url", required=True)
     parser.add_argument("--run-directory", required=True, type=Path)
     parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--resume-from", type=Path)
     args = parser.parse_args()
     require_local_runtime_enabled(os.environ)
     run_youtube_to_admin_draft(
@@ -501,6 +562,7 @@ def main() -> int:
         args.run_directory,
         youtube_api_key=str(os.environ.get("YOUTUBE_DATA_API_KEY") or ""),
         model_name=args.model,
+        resume_from=args.resume_from,
     )
     return 0
 

@@ -12,13 +12,19 @@ import {
 } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import sharp from "sharp";
+import { forEachConcurrent } from "./concurrency";
+import { trackPublication, updatePublicationProgress } from "./local-progress";
 import { syncDerivedFields } from "../admin-content-review/operations";
 import { parseReviewDraft } from "../admin-content-review/guards";
 import {
   isReviewItemResolved,
+  reviewForPublishValidation,
   validateReviewDraft,
 } from "../admin-content-review/validation";
 import { toPublishedCandidate } from "../admin-content-review/publish";
+import { withFinalReviewApproval } from "../admin-content-review/review-resolution";
+import type { ValidationReport } from "../admin-content-review/types";
+import { finalCheckReport, pythonIssues } from "./preflight-report";
 import {
   canonicalJson,
   PublicationError,
@@ -87,7 +93,9 @@ export async function remoteRequest(
   const result = await response.json();
   if (!response.ok)
     throw new PublicationError(
-      result.error ?? "서비스 발행에 실패했습니다.",
+      typeof result.error === "string" && result.error.startsWith("최종 검증기 버전이 다릅니다.")
+        ? "관리자와 운영 서버의 발행 검증기 버전이 다릅니다. 콘텐츠 재검수가 아니라 운영 서버 업데이트가 필요합니다. 로컬 발행 파일은 보존됩니다."
+        : result.error ?? "서비스 발행에 실패했습니다.",
       response.status,
     );
   return result;
@@ -97,6 +105,7 @@ async function runPython(
   content: unknown,
   preprocessedJson: string,
   transportJson: string,
+  allowErrors = false,
 ) {
   const python =
     process.env.DDOCK_PUBLICATION_PYTHON ||
@@ -138,7 +147,8 @@ async function runPython(
       clearTimeout(timer);
       try {
         const report = JSON.parse(output);
-        if (code !== 0 || report.errors.length)
+        if (!Array.isArray(report.errors) || !Array.isArray(report.warnings) || (code !== 0 && !report.errors.length)) throw new Error("invalid_python_report");
+        if (!allowErrors && (code !== 0 || report.errors.length))
           reject(
             new PublicationError(
               `Python 최종 검증 실패: ${report.errors.slice(0, 8).join(" · ")}`,
@@ -168,7 +178,10 @@ type PublishInput = {
   preprocessed?: unknown;
   preprocessed_text?: string;
 };
-export async function prepareSnapshot(input: PublishInput) {
+type PreparedSnapshot = { directory: string; manifest: Manifest };
+export function prepareSnapshot(input: PublishInput): Promise<PreparedSnapshot>;
+export function prepareSnapshot(input: PublishInput, checkOnly: true): Promise<ValidationReport>;
+export async function prepareSnapshot(input: PublishInput, checkOnly = false): Promise<PreparedSnapshot | ValidationReport> {
   if (
     !input.approved ||
     !input.reviewer?.trim() ||
@@ -195,7 +208,7 @@ export async function prepareSnapshot(input: PublishInput) {
     const saved = JSON.parse(
       await readFile(path.join(directory, "snapshot.json"), "utf8"),
     );
-    if (saved.fingerprint !== fingerprint)
+    if (checkOnly || saved.fingerprint !== fingerprint)
       throw new PublicationError(
         "초안이 변경됐습니다. 새 발행 요청을 시작해 주세요.",
         409,
@@ -204,21 +217,33 @@ export async function prepareSnapshot(input: PublishInput) {
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
   }
-  const report = validateReviewDraft(original);
+  const approvedReview = withFinalReviewApproval(original);
+  const report = validateReviewDraft(approvedReview);
+  if (checkOnly && !report.canPublish) return report;
   if (!report.canPublish)
     throw new PublicationError(
       `필수 검수 ${report.blockingCount}개를 해결해 주세요.`,
       422,
     );
-  const review = syncDerivedFields(original);
-  const resolutions = review.review_queue.filter((item) =>
-    isReviewItemResolved(review, item),
+  const syncedReview = syncDerivedFields(approvedReview);
+  const resolutions = syncedReview.review_queue.filter((item) =>
+    isReviewItemResolved(syncedReview, item),
   );
-  review.review_queue = review.review_queue.filter(
-    (item) => !isReviewItemResolved(review, item),
-  );
+  const review = reviewForPublishValidation(syncedReview);
   const files: { meta: Asset; bytes: Buffer }[] = [];
   const add = (logical_path: string, kind: Asset["kind"], bytes: Buffer) => {
+    if (kind === "archive" && bytes.length > 3 * 1024 * 1024) {
+      const chunks: string[] = [];
+      const chunkSize = 1024 * 1024;
+      const count = Math.ceil(bytes.length / chunkSize);
+      for (let index = 0; index < count; index++) {
+        const chunkPath = logical_path.replace(/\.json$/, `-chunk-${String(index + 1).padStart(3, "0")}.json`);
+        chunks.push(chunkPath);
+        add(chunkPath, "archive", Buffer.from(JSON.stringify({ encoding: "base64", bytes: bytes.subarray(index * chunkSize, (index + 1) * chunkSize).toString("base64") })));
+      }
+      add(logical_path, "archive", Buffer.from(JSON.stringify({ format: "ddock_chunked_archive_v1", original_path: logical_path, sha256: sha256(bytes), byte_length: bytes.length, chunks })));
+      return;
+    }
     if (!bytes.length || bytes.length > 3 * 1024 * 1024)
       throw new PublicationError("파일은 각각 3MB 이하로 준비해 주세요.", 413);
     files.push({
@@ -319,9 +344,11 @@ export async function prepareSnapshot(input: PublishInput) {
       }
     };
     await gather("03_generation");
+    await gather("02_translation_transport");
     await gather("06_selected_images");
     for (const name of [
       "run_manifest.json",
+      "02_preprocessing_checkpoint.json",
       "error.log",
       "04_review.json",
       "05_screenshot_assets.json",
@@ -384,7 +411,13 @@ export async function prepareSnapshot(input: PublishInput) {
     content,
     preprocessedBytes.toString("utf8"),
     canonicalJson(preprocessed),
+    true,
   );
+  if (checkOnly && pythonReport.errors.length) return finalCheckReport(original, pythonReport);
+  if (pythonReport.errors.length) {
+    const issues = pythonIssues(original, pythonReport.errors);
+    throw new PublicationError(`발행 전 수정이 필요한 항목 ${issues.length}개가 있습니다.`, 422, issues);
+  }
   const rawReview = Buffer.from(canonicalJson(original));
   add("admin/review.json", "archive", rawReview);
   add("admin/preprocessed.json", "archive", preprocessedBytes);
@@ -415,6 +448,7 @@ export async function prepareSnapshot(input: PublishInput) {
         python: pythonReport,
         validated_review: review,
         resolved_review_items: resolutions,
+        final_review_decisions: approvedReview.review_resolutions ?? [],
         run_id: input.run_id ?? null,
         original_review_sha256: sha256(rawReview),
       }),
@@ -430,7 +464,9 @@ export async function prepareSnapshot(input: PublishInput) {
     approval: {
       reviewer: input.reviewer.trim(),
       approved_at: new Date().toISOString(),
-      review_sha256: sha256(rawReview),
+      // Bind the stored entry. A chunk index in turn binds the original bytes
+      // and every chunk through this signed manifest's asset hashes.
+      review_sha256: files.find((file) => file.meta.logical_path === "admin/review.json")!.meta.sha256,
     },
     validation: {
       ...pythonReport,
@@ -440,6 +476,7 @@ export async function prepareSnapshot(input: PublishInput) {
     generation_status: String(original.curation_generation.status),
   };
   validateManifest(manifest);
+  if (checkOnly) return finalCheckReport(original, pythonReport);
   await mkdir(snapshotRoot(), { recursive: true });
   const preparing = path.join(
     snapshotRoot(),
@@ -476,8 +513,11 @@ export async function prepareSnapshot(input: PublishInput) {
   return { directory, manifest };
 }
 export async function publishSnapshot(input: PublishInput) {
-  const { directory, manifest } = await prepareSnapshot(input);
-  return transmitSnapshot(directory, manifest);
+  const video = parseReviewDraft(input.draft).source.video_id;
+  return trackPublication(video, async () => {
+    const { directory, manifest } = await prepareSnapshot(input);
+    return transmitSnapshot(directory, manifest);
+  });
 }
 export async function resumeSnapshot(id: string, video: string) {
   if (!safeRevision(id) || !safeVideoId(video))
@@ -489,28 +529,45 @@ export async function resumeSnapshot(id: string, video: string) {
   validateManifest(manifest);
   if (manifest.video_id !== video)
     throw new PublicationError("영상 ID가 다릅니다.");
-  return transmitSnapshot(directory, manifest);
+  return trackPublication(video, () => transmitSnapshot(directory, manifest));
 }
 async function transmitSnapshot(directory: string, manifest: Manifest) {
   const prefix = `/api/publications/${manifest.revision_id}`;
+  async function confirmedCommit() {
+    const state = await remoteRequest(`/api/publications?video_id=${encodeURIComponent(manifest.video_id)}`);
+    if (!state.revisions?.some((r: { id: string; state: string }) => r.id === manifest.revision_id && r.state === "ready")) return null;
+    return { revision_id: manifest.revision_id, state: state.state, active_revision: state.active_revision, already_committed: true };
+  }
   try {
-    await remoteRequest("/api/publications", "POST", JSON.stringify(manifest));
-    for (const a of manifest.assets) {
-      const bytes = await readFile(path.join(directory, a.id));
-      if (sha256(bytes) !== a.sha256)
-        throw new PublicationError("로컬 발행 스냅샷이 변경됐습니다.", 409);
-      await remoteRequest(
-        `${prefix}/assets/${a.id}`,
-        "POST",
-        bytes,
-        a.content_type,
-      );
+    const staged = await remoteRequest("/api/publications", "POST", JSON.stringify(manifest));
+    let result;
+    if (staged.state === "ready") {
+      result = await confirmedCommit();
+      if (!result) throw new PublicationError("저장된 발행 상태가 일치하지 않습니다.", 409);
+    } else {
+      let completed = 0;
+      updatePublicationProgress(manifest.video_id, { phase: "uploading", completed, total: manifest.assets.length });
+      await forEachConcurrent(manifest.assets, 4, async (a) => {
+        const bytes = await readFile(path.join(directory, a.id));
+        if (sha256(bytes) !== a.sha256)
+          throw new PublicationError("로컬 발행 스냅샷이 변경됐습니다.", 409);
+        await remoteRequest(`${prefix}/assets/${a.id}`, "POST", bytes, a.content_type);
+        updatePublicationProgress(manifest.video_id, { completed: ++completed });
+      });
+      updatePublicationProgress(manifest.video_id, { phase: "verifying" });
+      try {
+        result = await remoteRequest(`${prefix}/commit`, "POST", JSON.stringify({}));
+      } catch (error) {
+        // A lost response does not prove failure: only server-confirmed ready
+        // history may resolve it, and never re-publish a replaced revision.
+        result = null;
+        for (let attempt = 0; attempt < 3 && !result; attempt++) {
+          if (attempt) await new Promise(resolve => setTimeout(resolve, 2000));
+          result = await confirmedCommit().catch(() => null);
+        }
+        if (!result) throw error;
+      }
     }
-    const result = await remoteRequest(
-      `${prefix}/commit`,
-      "POST",
-      JSON.stringify({}),
-    );
     await writeFile(
       path.join(directory, "result.json"),
       JSON.stringify(result),

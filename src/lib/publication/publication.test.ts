@@ -9,16 +9,18 @@ import {
   sha256,
   signedHeaders,
   verifySignature,
+  PublicationError,
   type Manifest,
 } from "./protocol";
 import { prepareSnapshot } from "./local-publisher";
-import { validateManifest, uploadAsset, commitPublication } from "./service";
+import { validateManifest, validateStoredReadyRevision, uploadAsset, commitPublication } from "./service";
 import { courseForManifest, mergeUserCourses } from "./user-content";
 import { buildUserCatalog } from "../published-content/catalog";
 import { readyReview } from "./test-fixture";
 import { toPublishedCandidate } from "../admin-content-review/publish";
 import { VALIDATOR_SHA256 } from "./validator-version";
 import { allCourses } from "../../data/course";
+import { recordReviewResolutions } from "../admin-content-review/review-resolution";
 
 test("request signatures bind path, body and expiry", () => {
   const key = "k".repeat(64),
@@ -93,6 +95,11 @@ test("Python-gated immutable snapshot preserves raw evidence and fixes paths wit
   draft.curation_generation.source_preprocessed_sha256 = sha256(
     canonicalJson(preprocessed),
   );
+  draft.review_queue.push({ review_id: "REVIEW-HUMAN-CONFIRMATION", type: "unaccounted_action_anchor", severity: "blocking", part_id: null, phase_id: null, step_id: null, utterance_ids: [draft.script[0].utterance_id], message: "원본 작업 반영 확인" });
+  recordReviewResolutions(draft, ["REVIEW-HUMAN-CONFIRMATION"], "원본 행동이 기존 STEP에 반영되어 있음을 확인했습니다.");
+  // Historical decisions may contain large context snapshots. Preserve their
+  // exact bytes in private chunks instead of discarding previous review work.
+  draft.review_resolutions!.push({ review_id: "historical-review", note: "과거 검수 기록", context: "x".repeat(3 * 1024 * 1024), resolved_at: new Date().toISOString(), revoked_at: new Date().toISOString() });
   const before = structuredClone(draft);
   const input = {
     draft,
@@ -104,6 +111,10 @@ test("Python-gated immutable snapshot preserves raw evidence and fixes paths wit
     expected_revision: null,
   };
   try {
+    const dryInput = { ...input, request_id: randomUUID() };
+    const dry = await prepareSnapshot(dryInput, true);
+    assert.equal(dry.canPublish, true);
+    await assert.rejects(() => readFile(path.join(path.dirname(snapshot), dryInput.request_id, "snapshot.json")), { code: "ENOENT" });
     const [prepared, concurrent] = await Promise.all([
       prepareSnapshot(input),
       prepareSnapshot(input),
@@ -111,6 +122,23 @@ test("Python-gated immutable snapshot preserves raw evidence and fixes paths wit
     assert.deepEqual(prepared.manifest, concurrent.manifest);
     const m = prepared.manifest;
     validateManifest(m);
+    const originalReviewAsset = m.assets.find((asset) => asset.logical_path === "admin/review.json")!;
+    const index = JSON.parse(await readFile(path.join(prepared.directory, originalReviewAsset.id), "utf8"));
+    assert.equal(index.format, "ddock_chunked_archive_v1");
+    const chunks = await Promise.all(index.chunks.map(async (logical: string) => {
+      const asset = m.assets.find((value) => value.logical_path === logical)!;
+      const chunk = JSON.parse(await readFile(path.join(prepared.directory, asset.id), "utf8"));
+      return Buffer.from(chunk.bytes, "base64");
+    }));
+    const recovered = Buffer.concat(chunks);
+    assert.equal(sha256(recovered), index.sha256);
+    assert.equal(recovered.length, index.byte_length);
+    const archivedReview = JSON.parse(recovered.toString("utf8"));
+    assert.deepEqual(archivedReview, draft);
+    assert.ok(m.assets.every((value) => value.size <= 3 * 1024 * 1024));
+    assert.equal(archivedReview.review_resolutions![0].note, draft.review_resolutions![0].note);
+    assert.deepEqual(archivedReview.review_queue, draft.review_queue);
+    assert.equal("review_resolutions" in m.content, false);
     assert.equal(m.validation.validator_sha256, VALIDATOR_SHA256);
     assert.deepEqual(draft, before);
     assert.equal(
@@ -148,7 +176,7 @@ test("Python-gated immutable snapshot preserves raw evidence and fixes paths wit
           preprocessed: { ...preprocessed, provenance: { test: "changed" } },
           preprocessed_text:undefined,
         }),
-      /source_preprocessed_hash_mismatch/,
+      (error: unknown) => error instanceof PublicationError && error.issues?.some((issue) => issue.code === "source_preprocessed_hash_mismatch") === true,
     );
     const course = courseForManifest(m),
       catalog = buildUserCatalog([course]);
@@ -175,7 +203,15 @@ test("Python-gated immutable snapshot preserves raw evidence and fixes paths wit
     assert.throws(() => validateManifest(corrupted));
     const wrongVersion = structuredClone(m);
     wrongVersion.validation.validator_sha256 = "0".repeat(64);
-    assert.throws(() => validateManifest(wrongVersion));
+    assert.throws(() => validateManifest(wrongVersion), /콘텐츠 재검수가 아니라 운영 서버 업데이트/);
+    const historical = structuredClone(m);
+    historical.validation.validator_sha256 = "396ecbb1db12ecfe18ace2bb340e24506ad819ee7e8879dbf30754c637bec57c";
+    assert.throws(() => validateManifest(historical));
+    const historicalHash = sha256(canonicalJson(historical));
+    assert.doesNotThrow(() => validateStoredReadyRevision({ state: "ready", manifest: historical, manifest_hash: historicalHash }));
+    assert.throws(() => validateStoredReadyRevision({ state: "uploading", manifest: historical, manifest_hash: historicalHash }));
+    historical.content.source.title = "tampered history";
+    assert.throws(() => validateStoredReadyRevision({ state: "ready", manifest: historical, manifest_hash: historicalHash }));
   } finally {
     await rm(directory, { recursive: true, force: true });
     await rm(snapshot, { recursive: true, force: true });

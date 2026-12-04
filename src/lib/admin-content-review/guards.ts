@@ -51,6 +51,15 @@ export function parseReviewDraft(value: unknown): ReviewDraft {
   ]) {
     requireArray(value, key);
   }
+  if (value.review_resolutions !== undefined) {
+    requireArray(value, "review_resolutions");
+    if (value.review_resolutions.some((entry) => !isRecord(entry) ||
+      typeof entry.review_id !== "string" || typeof entry.note !== "string" ||
+      typeof entry.context !== "string" || typeof entry.resolved_at !== "string" ||
+      (entry.revoked_at !== undefined && typeof entry.revoked_at !== "string"))) {
+      throw new ReviewImportError("검토 완료 기록 형식이 올바르지 않습니다.");
+    }
+  }
   return structuredClone(value) as unknown as ReviewDraft;
 }
 

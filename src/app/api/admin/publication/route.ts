@@ -1,3 +1,4 @@
+import { publicationProgress } from "@/lib/publication/local-progress";
 import {
   isAdminRequestAuthorized,
   isSameOriginMutation,
@@ -30,7 +31,9 @@ export async function GET(request: Request) {
     const video = new URL(request.url).searchParams.get("video_id") ?? "";
     if (!safeVideoId(video))
       throw new PublicationError("영상 ID가 필요합니다.");
-    return Response.json(await localPublicationStatus(video), {
+    return Response.json(new URL(request.url).searchParams.get("progress_only") === "1"
+      ? { progress: publicationProgress(video) }
+      : await localPublicationStatus(video), {
       headers: { "Cache-Control": "no-store" },
     });
   } catch (error) {

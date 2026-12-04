@@ -1,8 +1,12 @@
 "use client";
+import { workspaceBody } from "@/lib/admin-workspace/transport";
+import { validateReviewDraft } from "@/lib/admin-content-review/validation";
+import { withFinalReviewApproval } from "@/lib/admin-content-review/review-resolution";
 
 import { useEffect, useRef, useState } from "react";
 import { addPart, addStep, cloneDraft, syncDerivedFields, toggleEvidence } from "@/lib/admin-content-review/operations";
 import { downloadJson } from "@/lib/admin-content-review/download";
+import { YoutubeRunProgress } from "./YoutubeRunProgress";
 import { parseReviewDraftText, ReviewImportError } from "@/lib/admin-content-review/guards";
 import {
   injectGeneratedDraft,
@@ -16,7 +20,6 @@ import { draftFilename, publishedFilename, toPublishedCandidate } from "@/lib/ad
 import { sourceDisplayTitle } from "@/lib/admin-content-review/source-metadata";
 import { loadLastReviewDraft, savePublishedPreview, saveReviewDraft } from "@/lib/admin-content-review/storage";
 import type { EditorSelection, EvidenceMode, ReviewDraft, ValidationIssue, ValidationReport } from "@/lib/admin-content-review/types";
-import { validateReviewDraft } from "@/lib/admin-content-review/validation";
 import {
   isPlausibleYoutubeApiKey,
   parseYoutubeVideoId,
@@ -35,15 +38,18 @@ import { NavigationPanel } from "./NavigationPanel";
 import { PreviewDialog } from "./PreviewDialog";
 import { SourceReviewPanel, type QueueFilter, type RightPanelTab } from "./SourceReviewPanel";
 import styles from "./AdminContentReview.module.css";
+import type { WorkspaceMode } from "@/lib/admin-workspace/types";
+import { DemoPublicationPanel } from "./DemoPublicationPanel";
 import { PublicationPanel } from "./PublicationPanel";
 
-type SaveState = "saved" | "saving" | "dirty";
+type SaveState = "saved" | "saving" | "dirty" | "error";
 
 function issueSelection(issue: ValidationIssue): EditorSelection {
+  if (issue.toolIndex !== undefined) return { kind: "video" };
   if (issue.stepId && issue.partId) return { kind: "step", partId: issue.partId, stepId: issue.stepId };
   if (issue.partId) return { kind: "part", partId: issue.partId };
   if (issue.phaseId) return { kind: "unassigned", phaseId: issue.phaseId };
-  return { kind: "review", reviewId: issue.id };
+  return { kind: "video" };
 }
 
 const generationLabels: Record<LocalGenerationStage, string> = {
@@ -74,6 +80,7 @@ function YoutubeDraftLauncher({
   onChange,
   onApiKeyChange,
   onGenerate,
+  onResume,
 }: {
   value: string;
   apiKey: string;
@@ -84,6 +91,7 @@ function YoutubeDraftLauncher({
   onChange: (value: string) => void;
   onApiKeyChange: (value: string) => void;
   onGenerate: () => void;
+  onResume: () => void;
 }) {
   return (
     <section className={compact ? styles.youtubeLauncherCompact : styles.youtubeLauncher} aria-label="YouTube AI 초안">
@@ -125,10 +133,12 @@ function YoutubeDraftLauncher({
         <button className={styles.localAiButton} type="submit" disabled={running || !value.trim() || !apiKey.trim()}>
           {running ? "초안 준비 중" : "AI 초안 만들기"}
         </button>
+        <button className={styles.secondaryButton} type="button" disabled={running || !parseYoutubeVideoId(value)} onClick={onResume}>저장된 작업 이어서 생성</button>
       </form>
       {stage && (
         <div className={styles.youtubeProgress} aria-live="polite">
           <span>{youtubeDraftStageLabels[stage]}</span>
+          {running && <YoutubeRunProgress sourceUrl={value} />}
           <small>{running ? `초안 준비 중 · ${formatElapsed(elapsedSeconds)}` : `${stage === "FAILED" ? "중단" : "완료"} · ${formatElapsed(elapsedSeconds)}`}</small>
         </div>
       )}
@@ -153,6 +163,7 @@ function EmptyImport({
   onYoutubeUrlChange,
   onYoutubeApiKeyChange,
   onYoutubeGenerate,
+  onYoutubeResume,
 }: {
   restored: ReviewDraft | null;
   preprocessed: PreprocessedInput | null;
@@ -170,6 +181,7 @@ function EmptyImport({
   onYoutubeUrlChange: (value: string) => void;
   onYoutubeApiKeyChange: (value: string) => void;
   onYoutubeGenerate: () => void;
+  onYoutubeResume: () => void;
 }) {
   const generating = !["idle", "complete"].includes(generationStage);
   return (
@@ -188,6 +200,7 @@ function EmptyImport({
           onChange={onYoutubeUrlChange}
           onApiKeyChange={onYoutubeApiKeyChange}
           onGenerate={onYoutubeGenerate}
+          onResume={onYoutubeResume}
         />
         {preprocessed && (
           <div className={styles.localAiReady}>
@@ -215,10 +228,20 @@ function EmptyImport({
   );
 }
 
-export function AdminContentReview() {
+export function AdminContentReview({ initialDraft = null, mode = "local", onSave, onUnsavedChange }: {
+  initialDraft?: ReviewDraft | null;
+  mode?: WorkspaceMode;
+  onSave?: (draft: ReviewDraft) => Promise<void>;
+  onUnsavedChange?: (unsaved: boolean) => void;
+}) {
+  const imageEndpoint = mode === "cloud" ? "/api/admin/web/images" : "/api/admin/youtube-draft/images";
+  const checkEndpoint = mode === "cloud" ? "/api/admin/web/publication/check" : mode === "demo" ? "" : "/api/admin/publication/check";
+  const lastSaved = useRef(initialDraft ? JSON.stringify(initialDraft) : "");
+  const saveSequence = useRef(0);
+  const [savedSnapshot, setSavedSnapshot] = useState(initialDraft ? JSON.stringify(initialDraft) : "");
   const reviewInputRef = useRef<HTMLInputElement>(null);
   const preprocessingInputRef = useRef<HTMLInputElement>(null);
-  const [draft, setDraft] = useState<ReviewDraft | null>(null);
+  const [draft, setDraft] = useState<ReviewDraft | null>(initialDraft);
   const [preprocessed, setPreprocessed] = useState<PreprocessedInput | null>(null);
   const [preprocessedText,setPreprocessedText]=useState<string|null>(null);
   const [restored, setRestored] = useState<ReviewDraft | null>(null);
@@ -230,6 +253,8 @@ export function AdminContentReview() {
   const [importError, setImportError] = useState<string | null>(null);
   const [report, setReport] = useState<ValidationReport | null>(null);
   const [showPreview, setShowPreview] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const validationSequence = useRef(0);
   const [generationStage, setGenerationStage] = useState<LocalGenerationStage>("idle");
   const [generationStartedAt, setGenerationStartedAt] = useState<number | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
@@ -244,28 +269,43 @@ export function AdminContentReview() {
   const [screenshotLoading, setScreenshotLoading] = useState(false);
   const [screenshotError, setScreenshotError] = useState<string | null>(null);
 
+  useEffect(() => { onUnsavedChange?.(Boolean(draft && JSON.stringify(draft) !== savedSnapshot)); }, [draft, savedSnapshot, onUnsavedChange]);
+
   useEffect(() => {
+    if (mode !== "local") return;
     const timer = window.setTimeout(() => {
       try { setRestored(loadLastReviewDraft(window.localStorage)); } catch { setRestored(null); }
     }, 0);
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [mode]);
 
   useEffect(() => {
-    if (!draft) return;
+    if (!draft || lastSaved.current === JSON.stringify(draft)) return;
+    const sequence = ++saveSequence.current;
     let saveFrame = 0;
     const timer = window.setTimeout(() => {
       setSaveState("saving");
       saveFrame = window.requestAnimationFrame(() => {
-        saveReviewDraft(window.localStorage, draft);
-        setSaveState("saved");
+        const snapshot = JSON.stringify(draft);
+        const save = onSave ? onSave(draft) : Promise.resolve().then(() => saveReviewDraft(window.localStorage, draft));
+        void save.then(() => { lastSaved.current = snapshot; setSavedSnapshot(snapshot); if (sequence === saveSequence.current) setSaveState("saved"); }).catch(error => {
+          if (sequence !== saveSequence.current) return;
+          setSaveState("error"); setImportError(error instanceof Error ? error.message : "초안을 저장하지 못했습니다. 내보내기로 보관해 주세요.");
+        });
       });
     }, 500);
     return () => {
       window.clearTimeout(timer);
       window.cancelAnimationFrame(saveFrame);
     };
-  }, [draft]);
+  }, [draft, onSave]);
+
+  useEffect(() => {
+    if (!draft || lastSaved.current === JSON.stringify(draft)) return;
+    const preserve = (event: BeforeUnloadEvent) => { event.preventDefault(); };
+    window.addEventListener("beforeunload", preserve);
+    return () => window.removeEventListener("beforeunload", preserve);
+  }, [draft, saveState]);
 
   useEffect(() => {
     if (generationStartedAt === null) return;
@@ -285,7 +325,7 @@ export function AdminContentReview() {
 
   useEffect(() => {
     const videoId = draft?.source.video_id;
-    if (!videoId) return;
+    if (!videoId || mode === "demo") return;
     let cancelled = false;
     void Promise.resolve()
       .then(() => {
@@ -293,7 +333,7 @@ export function AdminContentReview() {
           setScreenshotLoading(true);
           setScreenshotError(null);
         }
-        return loadScreenshotCandidates(videoId);
+        return loadScreenshotCandidates(videoId, imageEndpoint);
       })
       .then((value) => {
         if (!cancelled) setScreenshotCandidates(value);
@@ -307,12 +347,24 @@ export function AdminContentReview() {
         if (!cancelled) setScreenshotLoading(false);
       });
     return () => { cancelled = true; };
-  }, [draft?.source.video_id]);
+  }, [draft?.source.video_id, mode, imageEndpoint]);
 
   const replace = (next: ReviewDraft) => {
+    validationSequence.current += 1;
+    setChecking(false);
     setDraft(syncDerivedFields(next));
     setSaveState("dirty");
     setReport(null);
+  };
+  const inspectIssue = (issue: ValidationIssue) => {
+    choose(issueSelection(issue));
+    if (issue.toolIndex !== undefined) {
+      setEvidenceMode({ kind: "tool", index: issue.toolIndex });
+      setRightTab("source");
+    } else if (issue.lineIndex !== undefined && issue.partId && issue.stepId) {
+      setEvidenceMode({ kind: "action_line", partId: issue.partId, stepId: issue.stepId, index: issue.lineIndex });
+      setRightTab("source");
+    }
   };
   const mutate: DraftMutator = (mutator) => {
     if (!draft) return;
@@ -372,14 +424,14 @@ export function AdminContentReview() {
       setGenerationStartedAt(null);
     }
   };
-  const generateYoutubeDraft = async () => {
+  const generateYoutubeDraft = async (reusePrevious = false) => {
     if (youtubeStartedAt !== null) return;
     if (!parseYoutubeVideoId(youtubeUrl)) {
       setYoutubeError("지원하는 YouTube 링크를 입력해 주세요.");
       setYoutubeStage("FAILED");
       return;
     }
-    if (!isPlausibleYoutubeApiKey(youtubeApiKey)) {
+    if (!reusePrevious && !isPlausibleYoutubeApiKey(youtubeApiKey)) {
       setYoutubeError("올바른 YouTube Data API 키를 입력해 주세요.");
       setYoutubeStage("FAILED");
       return;
@@ -398,6 +450,7 @@ export function AdminContentReview() {
           setYoutubeElapsedSeconds(Math.floor(Number(manifest.elapsed_seconds) || 0));
         },
         () => setYoutubeApiKey(""),
+        { reusePrevious },
       );
       setDraft(generated);
       setPreprocessed(null);
@@ -413,17 +466,32 @@ export function AdminContentReview() {
       setYoutubeStartedAt(null);
     }
   };
-  const validate = () => {
+  const validate = async () => {
     if (!draft) return null;
-    const nextReport = validateReviewDraft(draft);
-    setReport(nextReport);
-    return nextReport;
+    const checkId = ++validationSequence.current;
+    setChecking(true);
+    try {
+      if (mode === "demo") { const result = validateReviewDraft(withFinalReviewApproval(draft)); setReport(result); return result; }
+      const payload={ draft, preprocessed, preprocessed_text: preprocessedText, run_id: preprocessedText ? undefined : screenshotCandidates?.run_id };
+      const response = await fetch(checkEndpoint, { method: "POST", ...(mode === "cloud" ? await workspaceBody(payload) : {headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)}) });
+      const result = await response.json();
+      if (checkId !== validationSequence.current) return null;
+      if (!response.ok) throw new Error(result.error ?? "발행 전 검사에 실패했습니다.");
+      setReport(result);
+      return result as ValidationReport;
+    } catch (error) {
+      if (checkId !== validationSequence.current) return null;
+      const message = error instanceof Error ? error.message : "검사를 완료하지 못했습니다.";
+      const failed: ValidationReport = { canPublish: false, blockingCount: 1, errorCount: 1, warningCount: 0, issues: [{ id: "CHECK-FAILED", severity: "blocking", code: "check_failed", message }] };
+      setReport(failed);
+      return failed;
+    } finally { if (checkId === validationSequence.current) setChecking(false); }
   };
   const chooseScreenshot = async (partId: string, candidate: ScreenshotCandidate) => {
     if (!screenshotCandidates) return;
     setScreenshotError(null);
     try {
-      const thumbnail = await selectScreenshotCandidate(screenshotCandidates, partId, candidate);
+      const thumbnail = await selectScreenshotCandidate(screenshotCandidates, partId, candidate, imageEndpoint);
       mutate((next) => {
         const part = next.draft_parts.find((item) => item.part_id === partId);
         if (part) part.thumbnail = thumbnail;
@@ -432,9 +500,9 @@ export function AdminContentReview() {
       setScreenshotError(error instanceof Error ? error.message : "대표 이미지를 선택하지 못했습니다.");
     }
   };
-  const publish = () => {
+  const publish = async () => {
     if (!draft) return;
-    const nextReport = validate();
+    const nextReport = await validate();
     if (!nextReport?.canPublish) return;
     const candidate = toPublishedCandidate(draft);
     savePublishedPreview(window.localStorage, candidate);
@@ -470,6 +538,7 @@ export function AdminContentReview() {
           onYoutubeUrlChange={setYoutubeUrl}
           onYoutubeApiKeyChange={setYoutubeApiKey}
           onYoutubeGenerate={() => void generateYoutubeDraft()}
+          onYoutubeResume={() => void generateYoutubeDraft(true)}
         />
         {importError && <div className={styles.importToast} role="alert"><strong>불러오기 실패</strong><span>{importError}</span><button onClick={() => setImportError(null)}>닫기</button></div>}
         {generationError && <div className={styles.importToast} role="alert"><strong>생성 실패</strong><span>{generationError}</span><button onClick={() => setGenerationError(null)}>닫기</button></div>}
@@ -488,8 +557,8 @@ export function AdminContentReview() {
         <div className={styles.brandBlock}><strong>D:ock</strong><span>관리자 콘텐츠 검수</span></div>
         <div className={styles.documentIdentity}><b>{sourceDisplayTitle(draft.source)}</b><span>{draft.source.video_id} · <code>{draft.schema_version}</code></span></div>
         <div className={styles.headerActions}>
-          <span className={styles.saveState} data-state={saveState}><i />{saveState === "saved" ? "저장됨" : saveState === "saving" ? "저장 중…" : "변경사항 있음"}</span>
-          <button className={styles.headerButton} onClick={() => preprocessingInputRef.current?.click()}>전처리 JSON 불러오기</button>
+          <span className={styles.saveState} data-state={saveState}><i />{saveState === "saved" ? "저장됨" : saveState === "saving" ? "저장 중…" : saveState === "error" ? "저장 실패 · 내보내기로 보관" : "변경사항 있음"}</span>
+          {mode === "local" && <button className={styles.headerButton} onClick={() => preprocessingInputRef.current?.click()}>전처리 JSON 불러오기</button>}
           <button className={styles.headerButton} onClick={() => reviewInputRef.current?.click()}>Review JSON 불러오기</button>
           {preprocessed && (
             <button className={styles.localAiHeaderButton} disabled={generationStartedAt !== null} onClick={() => void generateLocalDraft()}>
@@ -497,13 +566,13 @@ export function AdminContentReview() {
             </button>
           )}
           <button className={styles.headerButton} onClick={() => downloadJson(draftFilename(draft.source.video_id), draft)}>초안 내보내기</button>
-          <button className={styles.headerButton} onClick={validate}>발행 전 검사</button>
+          <button className={styles.headerButton} disabled={checking} onClick={validate}>{checking ? "검사 중…" : mode === "demo" ? "체험 구조 검사" : "발행 전 검사"}</button>
           <button className={styles.headerButton} onClick={() => setShowPreview(true)}>미리보기</button>
-          <button className={styles.publishButton} onClick={publish}>발행 파일 만들기</button>
+          <button className={styles.publishButton} disabled={checking} onClick={publish}>발행 파일 만들기</button>
         </div>
       </header>
 
-      <YoutubeDraftLauncher
+      {mode === "local" && <YoutubeDraftLauncher
         compact
         value={youtubeUrl}
         apiKey={youtubeApiKey}
@@ -513,7 +582,8 @@ export function AdminContentReview() {
         onChange={setYoutubeUrl}
         onApiKeyChange={setYoutubeApiKey}
         onGenerate={() => void generateYoutubeDraft()}
-      />
+        onResume={() => void generateYoutubeDraft(true)}
+      />}
 
       {(generationStartedAt !== null || generationStage === "complete") && (
         <section className={styles.localAiStatus} aria-live="polite">
@@ -532,7 +602,7 @@ export function AdminContentReview() {
           </div>
           <div className={styles.validationIssues}>
             {report.issues.slice(0, 8).map((issue) => (
-              <button key={issue.id} onClick={() => choose(issueSelection(issue))}>
+              <button key={issue.id} onClick={() => inspectIssue(issue)}>
                 <span>{issue.severity === "blocking" ? "필수 확인" : "주의"}</span><b>검사 항목</b><small>{issue.message}</small>
               </button>
             ))}
@@ -541,7 +611,7 @@ export function AdminContentReview() {
         </section>
       )}
 
-      <PublicationPanel key={draft.source.video_id} draft={draft} preprocessed={preprocessed} preprocessedText={preprocessedText} runId={screenshotCandidates?.run_id} />
+      {mode === "demo" ? <DemoPublicationPanel draft={draft} onIssue={inspectIssue} /> : <PublicationPanel key={draft.source.video_id} draft={draft} preprocessed={preprocessed} preprocessedText={preprocessedText} runId={screenshotCandidates?.run_id} onIssue={inspectIssue} endpoint={mode === "cloud" ? "/api/admin/web/publication" : undefined} saveReady={saveState === "saved" && savedSnapshot === JSON.stringify(draft)} />}
       <div className={styles.workspace}>
         <NavigationPanel
           draft={draft}
@@ -552,6 +622,7 @@ export function AdminContentReview() {
         />
         <EditorPanel key={JSON.stringify(selection)} draft={draft} selection={selection} mutate={mutate} replace={replace} onSelect={choose} onEvidenceMode={(mode) => { setEvidenceMode(mode); setRightTab("source"); }} screenshotCandidates={screenshotCandidates} screenshotLoading={screenshotLoading} screenshotError={screenshotError} onSelectScreenshot={chooseScreenshot} />
         <SourceReviewPanel
+          key={JSON.stringify(evidenceMode)}
           draft={draft}
           selection={selection}
           tab={rightTab}
