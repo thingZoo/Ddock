@@ -1,11 +1,11 @@
 "use client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { workspaceBody } from "@/lib/admin-workspace/transport";
+import { workspaceBody, workspaceJson } from "@/lib/admin-workspace/transport";
 import { AdminContentReview } from "./AdminContentReview";
 import type { DraftListItem, SavedDraft } from "@/lib/admin-workspace/types";
 import type { ReviewDraft } from "@/lib/admin-content-review/types";
 type Job={id:string;video_id:string;state:string;progress:{stage?:string;elapsed_seconds?:number};error?:string};
-async function api<T>(path:string,init?:RequestInit):Promise<T>{const response=await fetch(`/api/admin/web/${path}`,{...init,cache:"no-store",headers:{"Content-Type":"application/json",...init?.headers},signal:AbortSignal.timeout(60000)});const data=await response.json();if(!response.ok)throw new Error(data.error??"클라우드 연결을 확인해 주세요.");return data;}
+async function api<T>(path:string,init?:RequestInit):Promise<T>{const response=await fetch(`/api/admin/web/${path}`,{...init,cache:"no-store",headers:{"Content-Type":"application/json",...init?.headers},signal:AbortSignal.timeout(60000)});const data=await workspaceJson(response);if(!response.ok)throw new Error(data.error??"클라우드 연결을 확인해 주세요.");return data;}
 function DraftEditor({saved,onUnsavedChange}:{saved:SavedDraft;onUnsavedChange:(value:boolean)=>void}){
  const version=useRef(saved.version),tail=useRef<Promise<void>>(Promise.resolve()),failed=useRef(false);
  const save=useCallback((draft:ReviewDraft)=>{

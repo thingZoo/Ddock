@@ -1,5 +1,5 @@
 "use client";
-import { workspaceBody } from "@/lib/admin-workspace/transport";
+import { workspaceBody, workspaceJson } from "@/lib/admin-workspace/transport";
 import { useEffect, useState } from "react";
 import type { ReviewDraft, ValidationIssue } from "@/lib/admin-content-review/types";
 import styles from "./AdminContentReview.module.css";
@@ -56,7 +56,7 @@ export function PublicationPanel({
       cache: "no-store",
       ...(body ? endpoint.startsWith("/api/admin/web/") ? await workspaceBody(body) : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
     });
-    const data = await r.json();
+    const data = await workspaceJson(r);
     if (!r.ok) {
       setIssues(Array.isArray(data.issues) ? data.issues : []);
       setIssuesFor(JSON.stringify(draft));
@@ -69,7 +69,7 @@ export function PublicationPanel({
       `${endpoint}?video_id=${encodeURIComponent(draft.source.video_id)}`,
       { cache: "no-store" },
     );
-    const data = await r.json();
+    const data = await workspaceJson(r);
     if (!r.ok)
       throw new Error(data.error ?? "게시 상태를 조회하지 못했습니다.");
     setStatus(data);
@@ -81,7 +81,7 @@ export function PublicationPanel({
       { cache: "no-store" },
     )
       .then(async (r) => {
-        const d = await r.json();
+        const d = await workspaceJson(r);
         if (!r.ok) throw new Error(d.error);
         if (active) setStatus(d);
       })
@@ -103,7 +103,7 @@ export function PublicationPanel({
           cache: "no-store", signal: AbortSignal.timeout(10_000),
         });
         if (response.ok) {
-          const data = await response.json();
+          const data = await workspaceJson(response);
           if (active) setProgress(data.progress ?? null);
         }
       } catch { /* Progress polling must not interrupt publication. */ }

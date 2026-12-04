@@ -1,5 +1,5 @@
 "use client";
-import { workspaceBody } from "@/lib/admin-workspace/transport";
+import { workspaceBody, workspaceJson } from "@/lib/admin-workspace/transport";
 import { validateReviewDraft } from "@/lib/admin-content-review/validation";
 import { withFinalReviewApproval } from "@/lib/admin-content-review/review-resolution";
 
@@ -474,7 +474,7 @@ export function AdminContentReview({ initialDraft = null, mode = "local", onSave
       if (mode === "demo") { const result = validateReviewDraft(withFinalReviewApproval(draft)); setReport(result); return result; }
       const payload={ draft, preprocessed, preprocessed_text: preprocessedText, run_id: preprocessedText ? undefined : screenshotCandidates?.run_id };
       const response = await fetch(checkEndpoint, { method: "POST", ...(mode === "cloud" ? await workspaceBody(payload) : {headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)}) });
-      const result = await response.json();
+      const result = await workspaceJson(response);
       if (checkId !== validationSequence.current) return null;
       if (!response.ok) throw new Error(result.error ?? "발행 전 검사에 실패했습니다.");
       setReport(result);

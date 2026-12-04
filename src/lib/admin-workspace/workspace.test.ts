@@ -6,7 +6,7 @@ import sharp from "sharp";
 import { readyReview } from "../publication/test-fixture";
 import { canonicalJson, sha256 } from "../publication/protocol";
 import { checkCloudDraft } from "./publisher";
-import { workspaceBody } from "./transport";
+import { workspaceBody, workspaceJson } from "./transport";
 import { workspaceInput, workspaceResponse } from "./server-transport";
 import { demoDraft } from "./demo";
 import { withFinalReviewApproval } from "../admin-content-review/review-resolution";
@@ -19,8 +19,10 @@ test("large historical records roundtrip compressed without rewriting original b
  const input={review_history:"original source ".repeat(400000)};
  const wire=await workspaceBody(input);assert.equal(wire.headers["Content-Encoding"],"gzip");
  const result=await workspaceInput(new Request("https://test.invalid",{method:"POST",...wire}));assert.deepEqual(result,input);
- const response=workspaceResponse(result);assert.equal(response.headers.get("Content-Encoding"),"gzip");
- const {gunzipSync}=await import("node:zlib");assert.deepEqual(JSON.parse(gunzipSync(Buffer.from(await response.arrayBuffer())).toString()),input);
+ const response=workspaceResponse(result);assert.equal(response.headers.get("Content-Encoding"),null);assert.equal(response.headers.get("X-Ddock-Content-Encoding"),"gzip");
+ // The CDN may replace HTTP Content-Encoding after wrapping the application bytes.
+ const delivered=new Response(await response.arrayBuffer(),{headers:{"Content-Encoding":"br","X-Ddock-Content-Encoding":"gzip"}});
+ assert.deepEqual(await workspaceJson(delivered),input);
 });
 test("bounded decompression rejects expansion beyond 16MB",async()=>{
  const {gzipSync}=await import("node:zlib");const bytes=gzipSync("x".repeat(17*1024*1024));

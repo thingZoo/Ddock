@@ -1,3 +1,4 @@
+import { gunzipSync } from "node:zlib";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 import { readFile, writeFile, readdir, mkdir, realpath } from "node:fs/promises";
 import path from "node:path";
@@ -12,7 +13,7 @@ export async function workerRequest(origin,target,value,raw=false,binary=false){
  const signature=createHmac("sha256",key).update(["POST",target,timestamp,hash(body)].join("\n")).digest("hex");
  const response=await fetch(new URL(target,base),{method:"POST",redirect:"error",headers:{"Content-Type":raw?"application/octet-stream":"application/json","x-ddock-timestamp":timestamp,"x-ddock-signature":signature},body,signal:AbortSignal.timeout(60000)});
  if(response.ok&&binary)return Buffer.from(await response.arrayBuffer());
- const result=await response.json().catch(()=>null);if(!response.ok)throw Object.assign(new Error(result?.error??`관리자 연결 오류 (${response.status})`),{status:response.status});return result;
+ const result=await (response.headers.get("X-Ddock-Content-Encoding")==="gzip" ? response.arrayBuffer().then(b=>JSON.parse(gunzipSync(Buffer.from(b),{maxOutputLength:16*1024*1024}).toString("utf8"))) : response.json()).catch(()=>null);if(!response.ok)throw Object.assign(new Error(result?.error??`관리자 연결 오류 (${response.status})`),{status:response.status});return result;
 }
 async function fileTree(directory,prefix=""){
  const files=[];for(const entry of await readdir(path.join(directory,prefix),{withFileTypes:true})){
