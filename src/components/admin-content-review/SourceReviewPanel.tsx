@@ -1,4 +1,6 @@
+import { useEffect, useRef, useState } from "react";
 import { groupReviewQueue, reviewGroupForId, type ReviewQueueGroup } from "@/lib/admin-content-review/review-queue";
+import { isAutomaticReviewRecord, canRecordReviewResolution } from "@/lib/admin-content-review/review-resolution";
 import type {
   EditorSelection,
   EvidenceMode,
@@ -16,6 +18,8 @@ const tabLabels: Record<RightPanelTab, string> = {
 };
 
 function evidenceModeLabel(mode: Exclude<EvidenceMode, null>): string {
+  if (mode.kind === "tool") return `도구 ${mode.index + 1}`;
+  if (mode.kind === "action_line") return `작업 문장 ${mode.index + 1}`;
   if (mode.kind === "step") return "STEP";
   if (mode.kind === "prompt") return "프롬프트";
   if (mode.kind === "warning") return "주의";
@@ -40,16 +44,22 @@ function reviewTarget(group: ReviewQueueGroup): EditorSelection {
 }
 
 function evidenceContext(draft: ReviewDraft, mode: Exclude<EvidenceMode, null>) {
+  if (mode.kind === "tool") return {
+    allowed: new Set(draft.script.map((row) => row.utterance_id)),
+    selected: new Set(draft.video_detail.tools[mode.index]?.evidence.map((item) => item.utterance_id) ?? []),
+  };
   const part = draft.draft_parts.find((value) => value.part_id === mode.partId);
   const step = part?.steps.find((value) => value.step_id === mode.stepId);
   if (!part || !step) return { allowed: new Set<string>(), selected: new Set<string>() };
   const allowed = new Set(
-    mode.kind === "step"
+    mode.kind === "step" || mode.kind === "action_line"
       ? draft.script.map((row) => row.utterance_id)
       : part.source_utterance_ids,
   );
   const selected = new Set(
-    mode.kind === "step"
+    mode.kind === "action_line"
+      ? step.action_lines[mode.index]?.source_utterance_ids ?? []
+      : mode.kind === "step"
       ? step.source_utterance_ids
       : mode.kind === "prompt"
         ? step.prompt?.evidence.map((value) => value.utterance_id) ?? []
@@ -94,8 +104,16 @@ export function SourceReviewPanel({
   onEvidenceToggle,
   onEvidenceModeClose,
 }: SourceReviewPanelProps) {
+  const [sourceQuery, setSourceQuery] = useState("");
+  const sourceList = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (tab === "source" && evidenceMode) {
+      sourceList.current?.querySelector('[data-picked="true"]')?.scrollIntoView({ block: "center" });
+    }
+  }, [tab, evidenceMode]);
   const highlighted = selectedRows(draft, selection);
   const picker = evidenceMode ? evidenceContext(draft, evidenceMode) : null;
+  const sourceRows = draft.script.filter((row) => !sourceQuery.trim() || `${row.utterance_id} ${row.text}`.toLowerCase().includes(sourceQuery.trim().toLowerCase()));
   const chapterMap = new Map(
     draft.script_chapters.map((chapter) => [chapter.chapter_id, chapter]),
   );
@@ -126,13 +144,15 @@ export function SourceReviewPanel({
               <div>
                 <strong>근거 구간 선택</strong>
                 <span>{evidenceModeLabel(evidenceMode)}</span>
+                <span>해당 문장이나 도구가 실제로 언급되는 원문을 선택하세요. 선택 후 완료를 누릅니다.</span>
               </div>
               <button onClick={onEvidenceModeClose}>완료</button>
             </div>
           )}
-          <div className={styles.scriptList}>
-            {draft.script.map((row, index) => {
-              const previousChapter = draft.script[index - 1]?.script_chapter_id;
+          <label className={styles.field}>원문 검색<input value={sourceQuery} onChange={(event) => setSourceQuery(event.target.value)} placeholder="단어 또는 발화 ID로 찾기" /></label>
+          <div className={styles.scriptList} ref={sourceList}>
+            {sourceRows.map((row, index) => {
+              const previousChapter = sourceRows[index - 1]?.script_chapter_id;
               const showChapter = row.script_chapter_id !== previousChapter;
               const isPrimary = highlighted.primary.has(row.utterance_id);
               const isContext = highlighted.context.has(row.utterance_id);
@@ -151,6 +171,7 @@ export function SourceReviewPanel({
                     </div>
                   )}
                   <label
+                    data-picked={isPicked ? "true" : undefined}
                     className={`${styles.scriptRow} ${isPrimary ? styles.scriptRowPrimary : ""} ${isContext ? styles.scriptRowContext : ""} ${isPicked ? styles.scriptRowPicked : ""}`}
                   >
                     {evidenceMode && (
@@ -198,12 +219,12 @@ export function SourceReviewPanel({
               return (
                 <button
                   key={group.id}
-                  className={`${styles.queueCard} ${group.severity === "blocking" ? styles.queueBlocking : styles.queueWarning}`}
+                  className={`${styles.queueCard} ${group.resolved ? styles.queueResolved : group.severity === "blocking" && !group.items.every(canRecordReviewResolution) ? styles.queueBlocking : styles.queueWarning}`}
                   onClick={() => onSelect(reviewTarget(group))}
                 >
                   <span className={styles.queueCardTop}>
                     <strong>{group.label}</strong>
-                    <span>{group.resolved ? "해결됨" : group.severity === "blocking" ? "필수 확인" : "주의"}</span>
+                    <span>{group.items.every(isAutomaticReviewRecord) ? "참고 기록" : group.resolved ? "해결됨" : group.severity === "blocking" ? "내용 확인" : "최종 검수에서 확인"}</span>
                   </span>
                   <span className={styles.queueMessage}>{group.explanation}</span>
                   <small>

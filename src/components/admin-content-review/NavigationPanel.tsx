@@ -1,5 +1,6 @@
 import type { EditorSelection, ReviewDraft } from "@/lib/admin-content-review/types";
 import { groupReviewQueue } from "@/lib/admin-content-review/review-queue";
+import { canRecordReviewResolution, isAutomaticReviewRecord } from "@/lib/admin-content-review/review-resolution";
 import styles from "./AdminContentReview.module.css";
 
 interface NavigationPanelProps {
@@ -30,10 +31,10 @@ export function NavigationPanel({
 }: NavigationPanelProps) {
   const groupedQueue = groupReviewQueue(draft);
   const blocking = groupedQueue.filter(
-    (group) => group.severity === "blocking" && !group.resolved,
+    (group) => group.severity === "blocking" && !group.resolved && !group.items.every(canRecordReviewResolution),
   ).length;
   const warnings = groupedQueue.filter(
-    (group) => group.severity === "warning" && !group.resolved,
+    (group) => group.severity === "warning" && !group.resolved && !group.items.every(isAutomaticReviewRecord),
   ).length;
   const unresolvedPhases = draft.unassigned_phases.filter(
     (phase) => !phase.excluded_reason?.trim(),

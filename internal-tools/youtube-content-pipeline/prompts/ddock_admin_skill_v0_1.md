@@ -18,8 +18,9 @@ no comments, no prose outside JSON.
   context. A marker does not automatically make a row a STEP.
 - Keep uncertain product/entity names out of generated surface text. Do not guess.
 - Generated action text must be a close Korean paraphrase of cited source rows.
-- Prompts must be exact contiguous text found in cited source rows and must have a
-  request/input cue. Never compose a new prompt.
+- Prompts must be exact contiguous text, or complete quoted instructions in source
+  order joined only by newlines. Cite their original rows and require a request/input
+  cue. Never rewrite, complete, or invent a prompt.
 - Warnings require an explicit source-backed risk and a source-backed guard.
 - CHECKPOINT requires an observable completion/result statement in the source.
 - For 15–40 minute practice videos, 3–5 PARTs, 8–18 total STEPs, and 3–6 STEPs per
@@ -37,13 +38,22 @@ and bodies in D:ock's concise Korean `해요체`.
 - A STEP action line should make `무엇을 → 어디서 → 어떻게` immediately clear.
   Keep long background or rationale out of the STEP surface and move it to a
   source-grounded Learn More item.
+- Design for a small learning card: one STEP = one next action. Prefer a short
+  action title and 1–2 short action lines. Aim for roughly 45 Korean characters
+  per line; this is guidance, never a reason to truncate source-backed details.
+- When an action includes an AI request, put the actual source-backed request in
+  `prompt`. Keep `action_lines` as a short instruction to paste/send that prompt;
+  do not repeat quoted examples or a full transcript paragraph in the action line.
+- Remote operation, device preview, editing a design, and entering a request are
+  distinct user goals. Split separate goals into STEPs instead of a long card.
 - Write Learn More questions as natural questions a user would actually ask, and
   answer them briefly in `해요체`.
 - Keep official Latin product, model, tool, UI, and file names when supported by
   the source.
 
-This style rule never rewrites a Prompt. Prompt text remains an exact source
+This style rule never rewrites a Prompt. Every quoted instruction remains an exact source
 substring. It also never rewrites Script provenance or source transcript text.
+Several complete source quotations may be joined only by newlines, in source order.
 
 ## PASS 1 — action anchor detection
 

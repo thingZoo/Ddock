@@ -2,6 +2,7 @@
 
 import type { PublishedContent } from "@/lib/admin-content-review/types";
 import styles from "./AdminContentReview.module.css";
+import { PromptBlock } from "@/components/PromptBlock";
 
 interface PreviewDialogProps {
   content: PublishedContent;
@@ -48,7 +49,7 @@ export function PreviewDialog({ content, onClose }: PreviewDialogProps) {
                     <div key={step.step_id}>
                       <strong>{step.order}. {step.action_title}</strong>
                       {step.action_lines.map((line, index) => <p key={`${step.step_id}-${index}`}>{line.text}</p>)}
-                      {step.prompt && <blockquote><b>프롬프트</b>{step.prompt.text}</blockquote>}
+                      {step.prompt && <PromptBlock prompt={{ code: step.prompt.text, label: "복사해서 사용하세요" }} />}
                       {step.warning && <aside><b>{step.warning.title}</b><span>{step.warning.body}</span></aside>}
                       {step.learn_more.map((item, index) => (
                         <details key={`${step.step_id}-more-${index}`}>

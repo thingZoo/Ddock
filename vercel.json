@@ -1,3 +1,8 @@
 {
-  "framework": "nextjs"
+  "framework": "nextjs",
+  "functions": {
+    "api/publication_validate.py": {
+      "excludeFiles": "{node_modules/**,.git/**,.next/**,.env*,artifacts/**,public/**,scripts/**,db/**,content/**,src/**,**/tests/**,**/test_*.py,internal-tools/youtube-content-pipeline/runs/**,internal-tools/youtube-content-pipeline/publication-snapshots/**}"
+    }
+  }
 }

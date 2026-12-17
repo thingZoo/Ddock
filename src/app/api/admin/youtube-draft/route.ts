@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { access, mkdir, readFile, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, writeFile, readdir } from "node:fs/promises";
 import path from "node:path";
+import { withLiveRunProgress } from "@/lib/admin-content-review/youtube-run-progress";
 
 import {
   isPlausibleYoutubeApiKey,
@@ -113,12 +114,29 @@ export async function POST(request: Request) {
   const body = (await request.json().catch(() => null)) as {
     url?: unknown;
     api_key?: unknown;
+    reuse_previous?: unknown;
   } | null;
   const sourceUrl = typeof body?.url === "string" ? body.url.trim() : "";
   const videoId = parseYoutubeVideoId(sourceUrl);
   if (!videoId) return jsonError("지원하는 YouTube 링크를 입력해 주세요.", 400);
   const youtubeApiKey = typeof body?.api_key === "string" ? body.api_key.trim() : "";
-  if (!isPlausibleYoutubeApiKey(youtubeApiKey)) {
+  let resumeDirectory: string | undefined;
+  if (body?.reuse_previous === true) {
+    try {
+      const previousRuns = (await readdir(path.join(runsDirectory(), videoId), { withFileTypes: true })).filter((entry) => entry.isDirectory() && /^[A-Za-z0-9._-]{12,120}$/.test(entry.name)).map((entry) => entry.name).sort();
+      const previous = previousRuns.at(-1);
+      if (!previous) return jsonError("이어갈 작업 기록이 없습니다.", 404);
+      resumeDirectory = path.join(runsDirectory(), videoId, previous);
+      const manifest = JSON.parse(await readFile(path.join(resumeDirectory, "run_manifest.json"), "utf8"));
+      if (!terminalStatuses.has(manifest.status)) return jsonError("이 영상의 작업이 아직 진행 중입니다. 현재 작업을 유지합니다.", 409);
+      await access(path.join(resumeDirectory, "01_collection.json"));
+      if (manifest.status === "COMPLETED" || manifest.status === "COMPLETED_WITH_REVIEW") {
+        await access(path.join(resumeDirectory, "04_review.json"));
+        return Response.json({ run_id: previous, video_id: videoId, manifest, reused_completed_run: true }, { status: 200, headers: { "Cache-Control": "no-store" } });
+      }
+    } catch { return jsonError("이어갈 원본 자료를 찾지 못했습니다.", 404); }
+  }
+  if (!resumeDirectory && !isPlausibleYoutubeApiKey(youtubeApiKey)) {
     return jsonError("올바른 YouTube Data API 키를 입력해 주세요.", 400);
   }
   const canonicalSourceUrl = `https://www.youtube.com/watch?v=${videoId}`;
@@ -175,7 +193,7 @@ export async function POST(request: Request) {
   try {
     child = spawn(
       python,
-      [orchestrator, "--url", canonicalSourceUrl, "--run-directory", runDirectory],
+      [orchestrator, "--url", canonicalSourceUrl, "--run-directory", runDirectory, ...(resumeDirectory ? ["--resume-from", resumeDirectory] : [])],
       {
         cwd: pipelineDirectory(),
         detached: true,
@@ -229,8 +247,13 @@ export async function POST(request: Request) {
 export async function GET(request: Request) {
   if (!isAdminRequestAuthorized(request)) return jsonError("관리자 로그인이 필요합니다.", 401);
   const url = new URL(request.url);
-  const runId = url.searchParams.get("run_id") ?? "";
+  let runId = url.searchParams.get("run_id") ?? "";
   const videoId = url.searchParams.get("video_id") ?? "";
+  if (!runId && url.searchParams.get("latest") === "1" && /^[\w-]{11}$/.test(videoId)) {
+    try {
+      runId = (await readdir(path.join(runsDirectory(), videoId), { withFileTypes: true })).filter((entry) => entry.isDirectory() && /^[A-Za-z0-9._-]{12,120}$/.test(entry.name)).map((entry) => entry.name).sort().at(-1) ?? "";
+    } catch { return jsonError("이 영상의 작업 기록이 없습니다.", 404); }
+  }
   if (!/^[\w-]{11}$/.test(videoId) || !/^[A-Za-z0-9._-]{12,120}$/.test(runId)) {
     return jsonError("올바른 run ID가 필요합니다.", 400);
   }
@@ -240,9 +263,10 @@ export async function GET(request: Request) {
     runId,
   );
   try {
-    const manifest = JSON.parse(
+    const storedManifest = JSON.parse(
       await readFile(path.join(runDirectory, "run_manifest.json"), "utf8"),
     ) as YoutubeDraftManifest;
+    const manifest = await withLiveRunProgress(runDirectory, storedManifest);
     if (!terminalStatuses.has(manifest.status)) {
       return Response.json({ manifest }, { headers: { "Cache-Control": "no-store" } });
     }

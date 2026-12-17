@@ -1,4 +1,7 @@
 import { useState } from "react";
+import { PromptBlock } from "@/components/PromptBlock";
+import { promptCandidates } from "@/lib/admin-content-review/prompt-candidates";
+import { StepCardTools } from "./StepCardTools";
 import Image from "next/image";
 import {
   assignPhaseToPart,
@@ -27,6 +30,14 @@ import {
   sourceDisplayTitle,
 } from "@/lib/admin-content-review/source-metadata";
 import { groupReviewQueue, reviewGroupForId } from "@/lib/admin-content-review/review-queue";
+import type { ReviewQueueGroup } from "@/lib/admin-content-review/review-queue";
+import {
+  canRecordReviewResolution,
+  currentReviewResolution,
+  recordReviewResolutions,
+  revokeReviewResolutions,
+  isAutomaticReviewRecord,
+} from "@/lib/admin-content-review/review-resolution";
 import type {
   ScreenshotCandidate,
   ScreenshotCandidateSet,
@@ -120,7 +131,7 @@ function reviewReasonLabel(reason: string): string {
   return labels[reason] ?? reason;
 }
 
-function VideoDetailEditor({ draft, mutate }: { draft: ReviewDraft; mutate: DraftMutator }) {
+function VideoDetailEditor({ draft, mutate, onEvidenceMode }: { draft: ReviewDraft; mutate: DraftMutator; onEvidenceMode: EditorPanelProps["onEvidenceMode"] }) {
   const recommendation = draft.video_detail.recommendation;
   return (
     <div className={styles.editorStack}>
@@ -215,7 +226,7 @@ function VideoDetailEditor({ draft, mutate }: { draft: ReviewDraft; mutate: Draf
         </div>
         <div className={styles.toolList}>
           {draft.video_detail.tools.map((tool, index) => (
-            <div className={styles.nestedCard} key={`${tool.canonical_name}-${index}`}>
+            <div className={styles.nestedCard} key={`tool-${index}`}>
               <div className={styles.formGrid}>
                 <Field label="이름" value={tool.name} onChange={(value) => mutate((next) => { next.video_detail.tools[index].name = value; })} />
                 <Field label="공식 이름" value={tool.canonical_name} onChange={(value) => mutate((next) => { next.video_detail.tools[index].canonical_name = value; })} />
@@ -224,6 +235,7 @@ function VideoDetailEditor({ draft, mutate }: { draft: ReviewDraft; mutate: Draf
               </div>
               <div className={styles.inlineMeta}>
                 <EvidenceChips ids={tool.evidence.map((item) => item.utterance_id)} />
+                <button className={styles.secondaryButton} onClick={() => onEvidenceMode({ kind: "tool", index })}>도구 {index + 1} 근거 선택</button>
                 <button className={styles.dangerTextButton} onClick={() => mutate((next) => { next.video_detail.tools.splice(index, 1); })}>삭제</button>
               </div>
             </div>
@@ -290,8 +302,8 @@ function PartEditor({
             <p>순서 {part.order} · {part.start_timestamp}–{part.end_timestamp}</p>
           </div>
           <label className={styles.reviewToggle}>
-            <input type="checkbox" checked={part.needs_review} onChange={(event) => mutate((value) => { value.draft_parts.find((item) => item.part_id === partId)!.needs_review = event.target.checked; })} />
-            검토 필요
+            <input type="checkbox" aria-label="PART 검수 완료" checked={!part.needs_review} onChange={(event) => mutate((value) => { value.draft_parts.find((item) => item.part_id === partId)!.needs_review = !event.target.checked; })} />
+            검수 완료
           </label>
         </div>
         <div className={styles.formStack}>
@@ -410,10 +422,11 @@ function StepEditor({
   return (
     <div className={styles.editorStack}>
       <SectionTitle title={`${step.step_id} · STEP 편집`} description="화면 문구와 원본 근거를 함께 검수합니다." />
+      <StepCardTools draft={draft} partId={partId} step={step} replace={replace} />
       <section className={styles.editorCard}>
         <div className={styles.entityHeader}>
           <div><span className={styles.entityId}>{step.step_id}</span><p>순서 {step.order} · 재생 {step.playback_start_seconds}초–{step.playback_end_seconds}초</p></div>
-          <label className={styles.reviewToggle}><input type="checkbox" checked={step.needs_review} onChange={(event) => updateStep((target) => { target.needs_review = event.target.checked; })} />검토 필요</label>
+          <label className={styles.reviewToggle}><input aria-label="STEP 검수 완료" type="checkbox" checked={!step.needs_review} onChange={(event) => updateStep((target) => { target.needs_review = !event.target.checked; })} />검수 완료</label>
         </div>
         <Field label="작업 제목" value={step.action_title} onChange={(value) => updateStep((target) => { target.action_title = value; })} />
         <div className={styles.subsectionHeader}><h3>작업 문장</h3><button className={styles.smallTextButton} onClick={() => updateStep((target) => { target.action_lines.push({ text: "", segments: [{ type: "text", text: "" }], source_utterance_ids: [] }); })}>+ 문장 추가</button></div>
@@ -430,7 +443,7 @@ function StepEditor({
                   })
                 }
               />
-              <div className={styles.inlineMeta}><EvidenceChips ids={line.source_utterance_ids} /><button className={styles.dangerTextButton} onClick={() => updateStep((target) => { target.action_lines.splice(lineIndex, 1); })}>삭제</button></div>
+              <div className={styles.inlineMeta}><EvidenceChips ids={line.source_utterance_ids} /><button className={styles.secondaryButton} onClick={() => onEvidenceMode({ kind: "action_line", partId, stepId, index: lineIndex })}>문장 {lineIndex + 1} 근거 선택</button><button className={styles.dangerTextButton} onClick={() => updateStep((target) => { target.action_lines.splice(lineIndex, 1); })}>삭제</button></div>
               <details className={styles.details}>
                 <summary>세부 형식</summary>
                 {line.segments.map((segment, segmentIndex) => (
@@ -444,7 +457,7 @@ function StepEditor({
                         })
                       }
                     >
-                      {(["text", "command", "ui_label", "filename", "path"] as const).map((type) => <option key={type}>{type}</option>)}
+                      {Object.entries({ text: "일반 문장", command: "터미널 명령어", ui_label: "버튼·메뉴 이름", filename: "파일 이름", path: "파일 경로" }).map(([type, label]) => <option key={type} value={type}>{label}</option>)}
                     </select>
                     <input
                       aria-label="문장 내용"
@@ -460,6 +473,7 @@ function StepEditor({
                   </div>
                 ))}
               </details>
+              <p className={styles.helperText}>복사해서 쓸 AI 지시문은 아래 ‘복사 가능한 프롬프트’에 넣으세요. 문장 형식은 표시 방법만 바꿉니다. <a href="#step-prompt-editor">복사 프롬프트 편집하기</a></p>
             </div>
           ))}
         </div>
@@ -470,11 +484,14 @@ function StepEditor({
         </div>
       </section>
 
-      <section className={styles.editorCard}>
-        <div className={styles.cardHeader}><div><span className={styles.eyebrow}>프롬프트</span><h3>원문 프롬프트</h3></div>{step.prompt ? <button className={styles.dangerTextButton} onClick={() => updateStep((target) => { target.prompt = null; })}>삭제</button> : <button className={styles.secondaryButton} onClick={() => updateStep((target) => { target.prompt = { text: "", source_kind: "verbatim", evidence: [] }; })}>+ 프롬프트 추가</button>}</div>
+      <section id="step-prompt-editor" className={styles.editorCard}>
+        <div className={styles.cardHeader}><div><span className={styles.eyebrow}>프롬프트</span><h3>복사 가능한 프롬프트</h3></div>{step.prompt ? <button className={styles.dangerTextButton} onClick={() => updateStep((target) => { target.prompt = null; })}>프롬프트 삭제</button> : <button className={styles.secondaryButton} onClick={() => updateStep((target) => { target.prompt = { text: "", source_kind: "verbatim", evidence: [] }; })}>+ 프롬프트 추가</button>}</div>
+        <p className={styles.helperText}>사용자 화면에서 복사 버튼과 함께 표시됩니다. 설명 문장 전체 대신 원문에 나온 실제 지시문을 넣으세요.</p>
+        {promptCandidates(draft, step).length > 0 && <details className={styles.details}><summary>연결된 원문에서 프롬프트 고르기</summary>{promptCandidates(draft, step).map(({text, row}, index) => <div className={styles.nestedCard} key={`${row.utterance_id}-${index}`}><p>{text}</p><small>{row.timestamp} · {row.utterance_id}</small><button className={styles.secondaryButton} onClick={() => updateStep((target) => { target.prompt = { text, source_kind: "verbatim", evidence: [{ utterance_id: row.utterance_id, start_seconds: row.start_seconds, end_seconds: row.end_seconds }] }; })}>{step.prompt ? "이 원문으로 프롬프트 바꾸기" : "이 원문을 프롬프트로 사용"}</button></div>)}</details>}
         {step.prompt ? (
           <><Field label="프롬프트 문장" multiline value={step.prompt.text} helper="프롬프트는 원본 근거에 실제 문장 그대로 존재해야 합니다." onChange={(value) => updateStep((target) => { target.prompt!.text = value; })} /><div className={styles.inlineMeta}><EvidenceChips ids={step.prompt.evidence.map((item) => item.utterance_id)} /><button className={styles.secondaryButton} onClick={() => onEvidenceMode({ kind: "prompt", partId, stepId })}>근거 구간 선택</button></div></>
-        ) : <p className={styles.emptyMessage}>프롬프트가 없습니다.</p>}
+        ) : <p className={styles.emptyMessage}>복사할 프롬프트가 아직 없습니다.</p>}
+        {step.prompt?.text && <PromptBlock prompt={{ code: step.prompt.text, label: "사용자 화면 · 복사해서 사용하세요" }} />}
       </section>
 
       <section className={styles.editorCard}>
@@ -615,11 +632,39 @@ function UnassignedEditor({ draft, phaseId, replace, onSelect }: { draft: Review
   );
 }
 
-function ReviewSummary({ draft, reviewId, onSelect }: { draft: ReviewDraft; reviewId?: string; onSelect: (selection: EditorSelection) => void }) {
+function ReviewResolutionControls({ draft, group, mutate }: { draft: ReviewDraft; group: ReviewQueueGroup; mutate: DraftMutator }) {
+  const [note, setNote] = useState("");
+  const decisions = group.items.map((item) => currentReviewResolution(draft, item));
+  const recorded = decisions.every(Boolean);
+  const hadDecision = draft.review_resolutions?.some((entry) => group.items.some((item) => item.review_id === entry.review_id));
+  if (!group.items.every(canRecordReviewResolution)) return null;
+  if (group.items.every(isAutomaticReviewRecord)) return <p className={styles.helperText}>자동 처리·추천 기록입니다. 개별 완료나 메모 입력 없이 발행 전 검사와 최종 검수 승인으로 진행합니다.</p>;
+  if (group.resolved) return recorded ? (
+    <div className={styles.editorStack}>
+      <p className={styles.helperText}>검토 완료: {decisions[0]?.note}</p>
+      <button className={styles.secondaryButton} onClick={() => mutate((next) => revokeReviewResolutions(next, group.items.map((item) => item.review_id)))}>검토 완료 취소</button>
+    </div>
+  ) : null;
+  return (
+    <div className={styles.editorStack}>
+      <p className={styles.helperText}>{hadDecision ? "기존 검토 기록은 보존됩니다. " : ""}내용을 이미 확인했다면 개별 완료를 누를 필요가 없습니다. 상단 최종 검수 승인으로 함께 확인합니다.</p>
+      <details className={styles.details}>
+        <summary>검수 메모 남기기 (선택)</summary>
+        <label className={styles.field}><span>검수 메모</span><textarea aria-label="검수 메모" value={note} maxLength={2000} rows={3} onChange={(event) => setNote(event.target.value)} /></label>
+        <button className={styles.secondaryButton} disabled={!note.trim()} onClick={() => mutate((next) => recordReviewResolutions(next, group.items.map((item) => item.review_id), note))}>메모 저장</button>
+      </details>
+    </div>
+  );
+}
+
+function ReviewSummary({ draft, reviewId, onSelect, mutate }: { draft: ReviewDraft; reviewId?: string; onSelect: (selection: EditorSelection) => void; mutate: DraftMutator }) {
   const groups = groupReviewQueue(draft);
-  const unresolved = groups.filter((group) => !group.resolved);
+  const unresolved = groups.filter((group) => !group.resolved && !group.items.every(isAutomaticReviewRecord));
   const selectedGroup = reviewGroupForId(draft, reviewId);
   if (selectedGroup) {
+    const informational = selectedGroup.items.every(isAutomaticReviewRecord);
+    const sourceRows = draft.script.filter((row) => selectedGroup.utterance_ids.includes(row.utterance_id));
+    const promptCount = draft.draft_parts.flatMap((part) => part.steps).filter((step) => step.prompt).length;
     const target = selectedGroup.step_id && selectedGroup.part_id
       ? { kind: "step" as const, partId: selectedGroup.part_id, stepId: selectedGroup.step_id }
       : selectedGroup.part_id
@@ -629,16 +674,19 @@ function ReviewSummary({ draft, reviewId, onSelect }: { draft: ReviewDraft; revi
           : null;
     return (
       <div className={styles.editorStack}>
-        <SectionTitle title={selectedGroup.label} description={selectedGroup.resolved ? "이 항목은 현재 해결된 상태예요." : "아래 순서대로 확인해 주세요."} />
-        <section className={`${styles.editorCard} ${selectedGroup.severity === "blocking" ? styles.blockingCard : ""}`}>
+        <SectionTitle title={selectedGroup.label} description={informational ? "초안 생성 중 남긴 참고 기록입니다. 추가 확인 절차가 아닙니다." : selectedGroup.resolved ? "이 항목은 현재 해결된 상태예요." : "대상 내용과 원문을 확인하세요. 최종 검수 승인으로 함께 확인합니다."} />
+        <section className={`${styles.editorCard} ${selectedGroup.severity === "blocking" && !selectedGroup.resolved && !selectedGroup.items.every(canRecordReviewResolution) ? styles.blockingCard : ""}`}>
           <span className={selectedGroup.resolved ? styles.resolvedKicker : styles.blockingKicker}>
-            {selectedGroup.resolved ? "해결됨" : selectedGroup.severity === "blocking" ? "발행 전 필수 확인" : "주의"}
+            {informational ? "참고 기록" : selectedGroup.resolved ? "해결됨" : selectedGroup.severity === "blocking" ? "내용 확인" : "참고"}
           </span>
           <h3>{selectedGroup.explanation}</h3>
-          <p className={styles.reviewActionText}>{selectedGroup.action}</p>
+          <p className={styles.reviewActionText}>{selectedGroup.type === "prompt_removed" ? `초안 생성 중 원문 그대로 확인되지 않는 프롬프트 후보를 제외한 기록입니다. 현재 초안의 프롬프트는 ${promptCount}개입니다. 제거된 문장을 다시 찾거나 복원할 필요는 없습니다.` : selectedGroup.action}</p>
           {selectedGroup.items.length > 1 && <p className={styles.helperText}>비슷한 항목 {selectedGroup.items.length}건을 하나로 묶어 보여주고 있어요.</p>}
           <EvidenceChips ids={selectedGroup.utterance_ids} />
+          {sourceRows.map((row) => <blockquote key={row.utterance_id}><strong>{row.timestamp} · {row.utterance_id}</strong><p>{row.text}</p></blockquote>)}
+          {!sourceRows.length && <p className={styles.helperText}>{informational ? "생성 기록에 대상 원문이 남아 있지 않습니다. 현재 콘텐츠의 문장·근거·프롬프트는 발행 전 검사에서 확인합니다." : "특정 원문 대신 전체 구성에 대한 검토 항목입니다."}</p>}
           {target && <button className={styles.primaryButton} onClick={() => onSelect(target)}>관련 편집 화면 열기</button>}
+          <ReviewResolutionControls key={selectedGroup.id} draft={draft} group={selectedGroup} mutate={mutate} />
           <details className={styles.details}>
             <summary>기술 정보</summary>
             <div className={styles.technicalList}>
@@ -661,7 +709,7 @@ function ReviewSummary({ draft, reviewId, onSelect }: { draft: ReviewDraft; revi
       <SectionTitle title="자동 검토 요약" description="추가 결제 없이 구조·근거·이미지 상태를 자동으로 모아 보여줘요. 내용의 최종 판단은 운영자가 확인합니다." />
       <section className={styles.editorCard}>
         <div className={styles.metricGrid}>
-          <div><strong>{unresolved.filter((group) => group.severity === "blocking").length}</strong><span>필수 확인 묶음</span></div>
+          <div><strong>{unresolved.filter((group) => group.severity === "blocking" && !group.items.every(canRecordReviewResolution)).length}</strong><span>개별 수정 필요</span></div>
           <div><strong>{unresolved.filter((group) => group.severity === "warning").length}</strong><span>주의 묶음</span></div>
           <div><strong>{draft.unassigned_phases.filter((item) => !item.excluded_reason?.trim()).length}</strong><span>미해결 작업</span></div>
         </div>
@@ -693,12 +741,12 @@ export function EditorPanel({ draft, selection, mutate, replace, onSelect, onEvi
   return (
     <main className={styles.centerPanel}>
       <div className={styles.centerScroll}>
-        {selection.kind === "video" && <VideoDetailEditor draft={draft} mutate={mutate} />}
+        {selection.kind === "video" && <VideoDetailEditor draft={draft} mutate={mutate} onEvidenceMode={onEvidenceMode} />}
         {selection.kind === "part" && <PartEditor draft={draft} partId={selection.partId} mutate={mutate} replace={replace} onSelect={onSelect} screenshotCandidates={screenshotCandidates} screenshotLoading={screenshotLoading} screenshotError={screenshotError} onSelectScreenshot={onSelectScreenshot} />}
         {selection.kind === "step" && <StepEditor draft={draft} partId={selection.partId} stepId={selection.stepId} mutate={mutate} replace={replace} onSelect={onSelect} onEvidenceMode={onEvidenceMode} />}
         {selection.kind === "phase" && <PhaseEditor draft={draft} phaseId={selection.phaseId} />}
         {selection.kind === "unassigned" && <UnassignedEditor key={selection.phaseId} draft={draft} phaseId={selection.phaseId} replace={replace} onSelect={onSelect} />}
-        {selection.kind === "review" && <ReviewSummary draft={draft} reviewId={selection.reviewId} onSelect={onSelect} />}
+        {selection.kind === "review" && <ReviewSummary draft={draft} reviewId={selection.reviewId} onSelect={onSelect} mutate={mutate} />}
         {selection.kind === "script" && <ScriptSummary draft={draft} />}
       </div>
     </main>

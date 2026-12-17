@@ -7,6 +7,8 @@ import {
   type ValidationIssue,
   type ValidationReport,
 } from "./types";
+import { currentReviewResolution } from "./review-resolution";
+import { isVerbatimPrompt } from "./prompt-candidates";
 
 // Browser preflight only. The Python contract validator remains source of truth.
 
@@ -56,20 +58,36 @@ export function isReviewItemResolved(
     );
     return Boolean(phase?.assigned_part_id || unassigned?.excluded_reason?.trim());
   }
-  if (item.type === "part_needs_review" && item.part_id) {
-    const part = draft.draft_parts.find((value) => value.part_id === item.part_id);
-    return Boolean(part && partHasCoreFields(part));
+  if (item.type === "part_needs_review") {
+    const parts = item.part_id
+      ? draft.draft_parts.filter((value) => value.part_id === item.part_id)
+      : draft.draft_parts;
+    return parts.length > 0 && parts.every(partHasCoreFields);
   }
   if (item.type === "unaccounted_action_anchor" && item.part_id) {
     const part = draft.draft_parts.find((value) => value.part_id === item.part_id);
-    return Boolean(part && partHasCoreFields(part));
+    if (part && partHasCoreFields(part) && item.utterance_ids.length > 0 &&
+      item.utterance_ids.every((id) => part.steps.some((step) => step.source_utterance_ids.includes(id))))
+      return true;
   }
-  if (item.type === "step_needs_review" && item.part_id && item.step_id) {
-    const part = draft.draft_parts.find((value) => value.part_id === item.part_id);
-    const step = part?.steps.find((value) => value.step_id === item.step_id);
-    return Boolean(part && step && stepHasCoreFields(step, part));
+  if (item.type === "step_needs_review") {
+    const parts = item.part_id
+      ? draft.draft_parts.filter((value) => value.part_id === item.part_id)
+      : draft.draft_parts;
+    const targets = parts.flatMap((part) => part.steps
+      .filter((step) => !item.step_id || step.step_id === item.step_id)
+      .map((step) => ({ part, step })));
+    return targets.length > 0 && targets.every(({ part, step }) => stepHasCoreFields(step, part));
   }
-  return false;
+  return Boolean(currentReviewResolution(draft, item));
+}
+
+/** Keep the unchanged Python contract separate from private decision metadata. */
+export function reviewForPublishValidation(draft: ReviewDraft): ReviewDraft {
+  const review = structuredClone(draft);
+  review.review_queue = draft.review_queue.filter((item) => !isReviewItemResolved(draft, item));
+  delete review.review_resolutions;
+  return review;
 }
 
 export function validateReviewDraft(draft: ReviewDraft): ValidationReport {
@@ -267,7 +285,7 @@ export function validateReviewDraft(draft: ReviewDraft): ValidationReport {
             partId: part.part_id,
             stepId: step.step_id,
           });
-        } else if (!promptSource.includes(step.prompt.text.trim().replace(/\s+/g, " "))) {
+        } else if (!isVerbatimPrompt(step.prompt.text, promptSource)) {
           add({
             code: "prompt_not_verbatim",
             message: `${step.step_id} Prompt가 cited source의 verbatim text가 아닙니다.`,
